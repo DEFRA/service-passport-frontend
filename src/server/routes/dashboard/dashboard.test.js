@@ -9,11 +9,30 @@ function text($, selector) {
 
 describe('Dashboard', () => {
   let server
+  let authCookie
   const originalStamps = data.stamps
 
   beforeAll(async () => {
     server = await createServer()
     await server.initialize()
+    const loginPage = await server.inject('/login')
+    const crumb = cheerio
+      .load(loginPage.payload)(
+        'form[action="/login/local"] input[name="crumb"]'
+      )
+      .val()
+    const crumbCookie = loginPage.headers['set-cookie']
+      .find((cookie) => cookie.startsWith('crumb='))
+      .split(';')[0]
+    const login = await server.inject({
+      method: 'POST',
+      url: '/login/local',
+      headers: { cookie: crumbCookie },
+      payload: { crumb }
+    })
+    authCookie = login.headers['set-cookie']
+      .find((cookie) => cookie.startsWith('auth-session='))
+      .split(';')[0]
   })
 
   afterAll(async () => {
@@ -25,7 +44,10 @@ describe('Dashboard', () => {
   })
 
   async function get(url) {
-    const response = await server.inject(url)
+    const response = await server.inject({
+      url,
+      headers: { cookie: authCookie }
+    })
     expect(response.statusCode).toBe(200)
     return cheerio.load(response.payload)
   }
@@ -35,6 +57,11 @@ describe('Dashboard', () => {
     expect(text($, 'h1')).toBe('Dashboard')
     expect(text($, 'main')).toContain(data.service.caption)
     expect(text($, 'main')).toContain(data.service.targetGoLive)
+    expect(text($, '.defra-header__account-name')).toBe(
+      'Signed in as Signed-in user'
+    )
+    expect($('form[action="/logout"][method="post"]')).toHaveLength(1)
+    expect($('form[action="/logout"] input[name="crumb"]').val()).toBeTruthy()
     expect(text($, '[data-count="approved"]')).toBe(
       `${data.stamps.filter((stamp) => ['Approved', 'Approved with conditions'].includes(stamp.status)).length} of ${data.stamps.length}`
     )
@@ -246,6 +273,10 @@ describe('Dashboard', () => {
     '/dashboard/route?view=unknown',
     '/dashboard/route?journey=unknown'
   ])('rejects invalid selection %s explicitly', async (url) => {
-    expect((await server.inject(url)).statusCode).toBe(400)
+    const response = await server.inject({
+      url,
+      headers: { cookie: authCookie }
+    })
+    expect(response.statusCode).toBe(400)
   })
 })

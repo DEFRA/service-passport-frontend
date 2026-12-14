@@ -28,8 +28,22 @@ export function context(request) {
     }
   }
 
+  const credentials = request?.auth?.credentials
+  const authenticatedUser =
+    request?.auth?.strategy === 'session' &&
+    request.auth.isAuthenticated === true
+      ? {
+          displayName:
+            typeof credentials?.displayName === 'string' &&
+            credentials.displayName.trim()
+              ? credentials.displayName.trim()
+              : 'Signed-in user'
+        }
+      : null
+
   return {
     assetPath: `${assetPath}/assets`,
+    authenticatedUser,
     serviceName: config.get('serviceName'),
     serviceUrl: hasRoute(request) ? '/passport' : '/',
     cookieName: config.get('cookieConsent.name'),

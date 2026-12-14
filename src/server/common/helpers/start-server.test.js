@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { vi } from 'vitest'
 
 import hapi from '@hapi/hapi'
@@ -48,11 +49,47 @@ describe('#startServer', () => {
 
   describe('When server start fails', () => {
     test('Should log failed startup message', async () => {
-      createServerSpy.mockRejectedValue(new Error('Server failed to start'))
+      createServerSpy.mockRejectedValueOnce(new Error('Server failed to start'))
 
       await expect(startServerImport.startServer()).rejects.toThrow(
         'Server failed to start'
       )
+    })
+
+    test('Should stop the server and release resources when startup fails', async () => {
+      const startError = new Error('Server failed to start')
+      const server = {
+        start: vi.fn().mockRejectedValue(startError),
+        stop: vi.fn().mockResolvedValue(),
+        logger: { info: vi.fn() }
+      }
+      createServerSpy.mockResolvedValueOnce(server)
+
+      await expect(startServerImport.startServer()).rejects.toBe(startError)
+
+      expect(server.stop).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('When shutdown signals are received', () => {
+    test('Should stop once for repeated SIGTERM and SIGINT signals', async () => {
+      const signalEvents = new EventEmitter()
+      const server = {
+        stop: vi.fn().mockResolvedValue(),
+        logger: { error: vi.fn() }
+      }
+      const stopServer = startServerImport.registerShutdownHandlers(
+        server,
+        signalEvents
+      )
+
+      signalEvents.emit('SIGTERM')
+      signalEvents.emit('SIGINT')
+      await stopServer()
+
+      expect(server.stop).toHaveBeenCalledOnce()
+      expect(signalEvents.listenerCount('SIGTERM')).toBe(0)
+      expect(signalEvents.listenerCount('SIGINT')).toBe(0)
     })
   })
 })

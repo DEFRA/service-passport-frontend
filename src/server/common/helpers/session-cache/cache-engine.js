@@ -5,21 +5,45 @@ import { createLogger } from '../logging/logger.js'
 import { buildRedisClient } from '../redis-client.js'
 import { config } from '#/config/config.js'
 
-export function getCacheEngine(engine) {
+export function createCacheEngine(engine) {
   const logger = createLogger()
+  let redisClient = null
+  let cacheEngine
+  let closePromise
 
   if (engine === 'redis') {
     logger.info('Using Redis session cache')
-    const redisClient = buildRedisClient(config.get('redis'))
-    return new CatboxRedis({ client: redisClient })
+    redisClient = buildRedisClient(config.get('redis'))
+    cacheEngine = new CatboxRedis({ client: redisClient })
+  } else {
+    if (config.get('isProduction')) {
+      logger.error(
+        'Catbox Memory is for local development only, it should not be used in production!'
+      )
+    }
+
+    logger.info('Using Catbox Memory session cache')
+    cacheEngine = new CatboxMemory()
   }
 
-  if (config.get('isProduction')) {
-    logger.error(
-      'Catbox Memory is for local development only, it should not be used in production!'
-    )
+  async function close() {
+    if (!redisClient || closePromise) {
+      return closePromise
+    }
+    closePromise = (async () => {
+      if (redisClient.status !== 'ready') {
+        redisClient.disconnect()
+        return
+      }
+      try {
+        await redisClient.quit()
+      } catch (error) {
+        redisClient.disconnect()
+        throw error
+      }
+    })()
+    return closePromise
   }
 
-  logger.info('Using Catbox Memory session cache')
-  return new CatboxMemory()
+  return { engine: cacheEngine, redisClient, close }
 }

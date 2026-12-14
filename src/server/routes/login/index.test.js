@@ -1,0 +1,621 @@
+import * as cheerio from 'cheerio'
+import { generateKeyPairSync } from 'node:crypto'
+
+import Jwt from '@hapi/jwt'
+import { vi } from 'vitest'
+
+import { config } from '#/config/config.js'
+import { createServer } from '#/server/server.js'
+import { auth } from '#/server/plugins/auth.js'
+
+const { getSigningKey, createJwks } = vi.hoisted(() => {
+  const getSigningKey = vi.fn()
+  return {
+    getSigningKey,
+    createJwks: vi.fn(() => ({ getSigningKey }))
+  }
+})
+
+vi.mock('jwks-rsa', () => ({ default: createJwks }))
+
+const entra = {
+  tenantId: 'fictional-tenant',
+  clientId: 'fictional-client',
+  clientAuth: 'secret',
+  clientSecret: 'fictional-client-secret',
+  redirectHost: 'https://service.example.test',
+  authorityHost: 'https://authority.example.test'
+}
+
+const keys = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const publicKey = keys.publicKey.export({ type: 'spki', format: 'pem' })
+
+function makeToken(nonce, displayName = 'Fictional User') {
+  return Jwt.token.generate(
+    {
+      iss: `${entra.authorityHost}/${entra.tenantId}/v2.0`,
+      aud: entra.clientId,
+      sub: 'fictional-subject',
+      name: displayName,
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 60,
+      nonce
+    },
+    { key: keys.privateKey, algorithm: 'RS256' },
+    { header: { kid: 'fictional-key' } }
+  )
+}
+
+function getSetCookies(response) {
+  const cookies = response.headers['set-cookie'] ?? []
+  return Array.isArray(cookies) ? cookies : [cookies]
+}
+
+function getCookie(response, name) {
+  return getSetCookies(response)
+    .find((cookie) => cookie.startsWith(`${name}=`))
+    ?.split(';')[0]
+}
+
+function cookieHeader(...cookies) {
+  return cookies.filter(Boolean).join('; ')
+}
+
+describe('login routes', () => {
+  let server
+  let fetchMock
+  let originalSettings
+
+  async function createRouteServer(provider, overrides = {}) {
+    config.set('auth.provider', provider)
+    config.set('auth.entra.tenantId', entra.tenantId)
+    config.set('auth.entra.clientId', entra.clientId)
+    config.set('auth.entra.clientAuth', 'secret')
+    config.set('auth.entra.clientSecret', entra.clientSecret)
+    config.set('auth.entra.redirectHost', entra.redirectHost)
+    config.set('auth.entra.authorityHost', entra.authorityHost)
+    config.set('session.cache.engine', 'memory')
+    config.set('session.cache.name', 'session')
+    config.set('session.cache.ttl', 60_000)
+    config.set('isTest', true)
+    config.set('isDevelopment', false)
+    config.set('isProduction', false)
+    config.set('serviceVersion', null)
+
+    for (const [key, value] of Object.entries(overrides)) {
+      config.set(key, value)
+    }
+
+    server = await createServer()
+    server.route([
+      {
+        method: 'GET',
+        path: '/test/protected',
+        options: { auth: 'session' },
+        handler: (request) => request.auth.credentials
+      },
+      {
+        method: 'GET',
+        path: '/test/yar-set',
+        options: { auth: false },
+        handler: (request, h) => {
+          request.yar.set('fictional-progress', 'journey-progress-retained')
+          return h.response().code(204)
+        }
+      },
+      {
+        method: 'GET',
+        path: '/test/yar-read',
+        options: { auth: false },
+        handler: (request) => request.yar.get('fictional-progress')
+      }
+    ])
+    await server.initialize()
+    return server
+  }
+
+  async function startEntraLogin(displayName, loginUrl = '/login') {
+    let attempt
+    const store = server.app.oidcAttemptStore
+    const storeAttempt = store.storeAttempt.bind(store)
+    const storeSpy = vi
+      .spyOn(store, 'storeAttempt')
+      .mockImplementation((state, value) => {
+        attempt = value
+        return storeAttempt(state, value)
+      })
+
+    const response = await server.inject(loginUrl)
+    storeSpy.mockRestore()
+
+    const authorizationUrl = new URL(response.headers.location)
+    const state = authorizationUrl.searchParams.get('state')
+    const cookieName = getSetCookies(response)
+      .map((cookie) => cookie.split('=')[0])
+      .find((name) => name.startsWith('oidc-'))
+    const bindingCookie = getCookie(response, cookieName)
+
+    fetchMock.mockResolvedValue(
+      Response.json({
+        id_token: makeToken(attempt.nonce, displayName),
+        access_token: 'fictional-access-token',
+        token_type: 'Bearer',
+        expires_in: 300
+      })
+    )
+
+    return { attempt, bindingCookie, cookieName, response, state }
+  }
+
+  async function injectCallback(state, cookie, extraQuery = {}) {
+    const query = new URLSearchParams({ state, ...extraQuery })
+    return server.inject({
+      url: `/login/callback?${query}`,
+      headers: cookie ? { cookie } : {}
+    })
+  }
+
+  beforeEach(() => {
+    originalSettings = {
+      provider: config.get('auth.provider'),
+      entra: config.get('auth.entra'),
+      cacheEngine: config.get('session.cache.engine'),
+      cacheName: config.get('session.cache.name'),
+      cacheTtl: config.get('session.cache.ttl'),
+      isTest: config.get('isTest'),
+      isDevelopment: config.get('isDevelopment'),
+      isProduction: config.get('isProduction'),
+      serviceVersion: config.get('serviceVersion')
+    }
+    getSigningKey.mockResolvedValue({ getPublicKey: () => publicKey })
+    vi.stubGlobal('fetch', vi.fn())
+    fetchMock = fetch
+  })
+
+  afterEach(async () => {
+    if (server) {
+      await server.stop({ timeout: 0 })
+      server = undefined
+    }
+
+    config.set('auth.provider', originalSettings.provider)
+    config.set('auth.entra', originalSettings.entra)
+    config.set('session.cache.engine', originalSettings.cacheEngine)
+    config.set('session.cache.name', originalSettings.cacheName)
+    config.set('session.cache.ttl', originalSettings.cacheTtl)
+    config.set('isTest', originalSettings.isTest)
+    config.set('isDevelopment', originalSettings.isDevelopment)
+    config.set('isProduction', originalSettings.isProduction)
+    config.set('serviceVersion', originalSettings.serviceVersion)
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    vi.clearAllMocks()
+  })
+
+  test('initiates Entra sign-in and creates the authenticated session once', async () => {
+    await createRouteServer('entra')
+    const flow = await startEntraLogin()
+    const store = server.app.oidcAttemptStore
+    const consumeAttempt = store.consumeAttempt.bind(store)
+    const consumeSpy = vi
+      .spyOn(store, 'consumeAttempt')
+      .mockImplementation((...args) => consumeAttempt(...args))
+
+    expect(flow.response.statusCode).toBe(302)
+    const authorizationParams = new URL(flow.response.headers.location)
+      .searchParams
+    expect(authorizationParams.get('response_type')).toBe('code')
+    expect(authorizationParams.get('response_mode')).toBe('query')
+    expect(authorizationParams.get('code_challenge_method')).toBe('S256')
+
+    const response = await injectCallback(flow.state, flow.bindingCookie, {
+      code: 'fictional-code'
+    })
+    const authCookie = getCookie(response, 'auth-session')
+    const protectedResponse = await server.inject({
+      url: '/test/protected',
+      headers: { cookie: authCookie }
+    })
+    const authenticatedPage = await server.inject({
+      url: '/',
+      headers: { cookie: authCookie }
+    })
+    const $ = cheerio.load(authenticatedPage.payload)
+
+    expect(response.statusCode).toBe(302)
+    expect(response.headers.location).toBe('/')
+    expect(consumeSpy).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(protectedResponse.statusCode).toBe(200)
+    expect(protectedResponse.result).toMatchObject({
+      subject: 'fictional-subject',
+      displayName: 'Fictional User'
+    })
+    expect($('.defra-header__account-name').text()).toBe(
+      'Signed in as Fictional User'
+    )
+    expect($('form[action="/logout"][method="post"]')).toHaveLength(1)
+    expect(
+      getSetCookies(response).find((cookie) =>
+        cookie.startsWith(`${flow.cookieName}=`)
+      )
+    ).toContain('Max-Age=0')
+  })
+
+  test('preserves dashboard selection through Entra sign-in', async () => {
+    await createRouteServer('entra')
+    const dashboardUrl = '/dashboard?view=delivery&journey=plants'
+    const unauthenticated = await server.inject(dashboardUrl)
+
+    expect(unauthenticated.statusCode).toBe(302)
+    expect(unauthenticated.headers.location).toBe(
+      `/login?returnUrl=${encodeURIComponent(dashboardUrl)}`
+    )
+
+    const flow = await startEntraLogin(
+      undefined,
+      unauthenticated.headers.location
+    )
+    const response = await injectCallback(flow.state, flow.bindingCookie, {
+      code: 'fictional-code'
+    })
+
+    expect(response.statusCode).toBe(302)
+    expect(response.headers.location).toBe(dashboardUrl)
+  })
+
+  test.each([
+    'https://evil.example',
+    '//evil.example',
+    '/\\evil.example',
+    '/dashboard?view=%ZZ',
+    '/login',
+    '/login/callback',
+    '/logout',
+    '/dashboard/../login'
+  ])(
+    'falls back to the home page for unsafe return URL %s',
+    async (returnUrl) => {
+      await createRouteServer('entra')
+      const flow = await startEntraLogin(
+        undefined,
+        `/login?returnUrl=${encodeURIComponent(returnUrl)}`
+      )
+      const response = await injectCallback(flow.state, flow.bindingCookie, {
+        code: 'fictional-code'
+      })
+
+      expect(response.statusCode).toBe(302)
+      expect(response.headers.location).toBe('/')
+    }
+  )
+
+  test('escapes the verified display name in the header', async () => {
+    await createRouteServer('entra')
+    const displayName = '<img src=x onerror=fictional()> & "'
+    const flow = await startEntraLogin(displayName)
+    const response = await injectCallback(flow.state, flow.bindingCookie, {
+      code: 'fictional-code'
+    })
+    const authCookie = getCookie(response, 'auth-session')
+    const page = await server.inject({
+      url: '/',
+      headers: { cookie: authCookie }
+    })
+    const $ = cheerio.load(page.payload)
+
+    expect(response.statusCode).toBe(302)
+    expect($('.defra-header__account-name').text()).toBe(
+      `Signed in as ${displayName}`
+    )
+    expect($('.defra-header__account-name img')).toHaveLength(0)
+    expect(page.payload).not.toContain(displayName)
+  })
+
+  test('rejects callback replay and copied callbacks without exchanging another code', async () => {
+    await createRouteServer('entra')
+    const flow = await startEntraLogin()
+
+    const copied = await injectCallback(flow.state, undefined, {
+      code: 'fictional-code'
+    })
+    const successful = await injectCallback(flow.state, flow.bindingCookie, {
+      code: 'fictional-code'
+    })
+    const replay = await injectCallback(flow.state, flow.bindingCookie, {
+      code: 'fictional-code'
+    })
+
+    expect(copied.statusCode).toBe(401)
+    expect(successful.statusCode).toBe(302)
+    expect(replay.statusCode).toBe(401)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('fails closed when Redis cannot consume an attempt', async () => {
+    await createRouteServer('entra')
+    const flow = await startEntraLogin()
+    vi.spyOn(server.app.oidcAttemptStore, 'consumeAttempt').mockRejectedValue(
+      new Error('fictional Redis failure')
+    )
+
+    const response = await injectCallback(flow.state, flow.bindingCookie, {
+      code: 'fictional-code'
+    })
+
+    expect(response.statusCode).toBe(502)
+    expect(response.payload).not.toContain('fictional Redis failure')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(
+      getSetCookies(response).find((cookie) =>
+        cookie.startsWith(`${flow.cookieName}=`)
+      )
+    ).toContain('Max-Age=0')
+  })
+
+  test('rejects malformed callback queries without exposing submitted values', async () => {
+    await createRouteServer('entra')
+
+    const response = await injectCallback('not-valid-state', undefined, {
+      code: 'fictional-invalid-code',
+      unexpected: 'fictional-unexpected-value'
+    })
+
+    expect(response.statusCode).toBe(400)
+    expect(response.payload).not.toContain('fictional-invalid-code')
+    expect(response.payload).not.toContain('fictional-unexpected-value')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  test('consumes and clears a failed malformed callback through authSessions once', async () => {
+    await createRouteServer('entra')
+    const flow = await startEntraLogin()
+    const store = server.app.oidcAttemptStore
+    const consumeAttempt = store.consumeAttempt.bind(store)
+    const consumeSpy = vi
+      .spyOn(store, 'consumeAttempt')
+      .mockImplementation((...args) => consumeAttempt(...args))
+
+    const response = await injectCallback(flow.state, flow.bindingCookie, {
+      code: 'fictional-code',
+      unexpected: 'fictional-extra-query'
+    })
+
+    expect(response.statusCode).toBe(400)
+    expect(consumeSpy).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(response.payload).not.toContain('fictional-extra-query')
+    expect(
+      getSetCookies(response).find((cookie) =>
+        cookie.startsWith(`${flow.cookieName}=`)
+      )
+    ).toContain('Max-Age=0')
+  })
+
+  test('handles an Entra error response generically and consumes the attempt once', async () => {
+    await createRouteServer('entra')
+    const flow = await startEntraLogin()
+    const store = server.app.oidcAttemptStore
+    const consumeAttempt = store.consumeAttempt.bind(store)
+    const consumeSpy = vi
+      .spyOn(store, 'consumeAttempt')
+      .mockImplementation((...args) => consumeAttempt(...args))
+
+    const response = await injectCallback(flow.state, flow.bindingCookie, {
+      error: 'access_denied',
+      error_description: 'fictional-provider-error-details'
+    })
+
+    expect(response.statusCode).toBe(401)
+    expect(response.payload).not.toContain('access_denied')
+    expect(response.payload).not.toContain('fictional-provider-error-details')
+    expect(consumeSpy).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(
+      getSetCookies(response).find((cookie) =>
+        cookie.startsWith(`${flow.cookieName}=`)
+      )
+    ).toContain('Max-Age=0')
+  })
+
+  test('rejects non-GET callback requests', async () => {
+    await createRouteServer('entra')
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/login/callback'
+    })
+
+    expect(response.statusCode).toBe(404)
+  })
+
+  test('redirects unauthenticated page requests and rejects protected POSTs', async () => {
+    await createRouteServer('entra')
+
+    const journey = await server.inject('/')
+    const dashboard = await server.inject('/dashboard')
+    const head = await server.inject({ method: 'HEAD', url: '/dashboard' })
+    const post = await server.inject({
+      method: 'POST',
+      url: '/start-again'
+    })
+
+    expect(journey.statusCode).toBe(302)
+    expect(journey.headers.location).toBe('/login')
+    expect(dashboard.statusCode).toBe(302)
+    expect(dashboard.headers.location).toBe('/login?returnUrl=%2Fdashboard')
+    expect(head.statusCode).toBe(302)
+    expect(head.headers.location).toBe('/login?returnUrl=%2Fdashboard')
+    expect(post.statusCode).toBe(401)
+  })
+
+  test('keeps health, cookie policy and production static routes public', async () => {
+    await createRouteServer('entra')
+
+    const health = await server.inject('/health')
+    const cookies = await server.inject('/cookies')
+    const favicon = await server.inject('/favicon.ico')
+    const asset = await server.inject('/public/fictional-missing-asset.js')
+
+    expect(health.statusCode).toBe(200)
+    expect(cookies.statusCode).toBe(200)
+    expect(favicon.statusCode).toBe(204)
+    expect(asset.statusCode).toBe(404)
+  })
+
+  test('supports a fixed local fake user and requires CSRF protection', async () => {
+    await createRouteServer('local')
+    const journey = await server.inject('/test/yar-set')
+    const journeyCookie = getCookie(journey, 'session')
+    const loginPage = await server.inject({
+      url: '/login',
+      headers: { cookie: journeyCookie }
+    })
+    const $ = cheerio.load(loginPage.payload)
+    const crumb = $('form[action="/login/local"] input[name="crumb"]').val()
+    const crumbCookie = getCookie(loginPage, 'crumb')
+
+    expect(loginPage.statusCode).toBe(200)
+    expect(loginPage.payload).toContain('Local development sign in')
+    expect($('.defra-header__account')).toHaveLength(0)
+
+    const loginResponse = await server.inject({
+      method: 'POST',
+      url: '/login/local',
+      headers: { cookie: cookieHeader(journeyCookie, crumbCookie) },
+      payload: { crumb }
+    })
+    const authCookie = getCookie(loginResponse, 'auth-session')
+
+    expect(loginResponse.statusCode).toBe(302)
+    expect(loginResponse.headers.location).toBe('/')
+
+    const protectedResponse = await server.inject({
+      url: '/test/protected',
+      headers: { cookie: authCookie }
+    })
+    expect(protectedResponse.statusCode).toBe(200)
+    expect(protectedResponse.result.subject).toBe('local-development-user')
+
+    const noCrumb = await server.inject({
+      method: 'POST',
+      url: '/logout',
+      headers: {
+        cookie: cookieHeader(journeyCookie, authCookie)
+      },
+      payload: {}
+    })
+    expect(noCrumb.statusCode).toBe(403)
+  })
+
+  test('preserves only a safe local login destination', async () => {
+    await createRouteServer('local')
+    const dashboardUrl = '/dashboard?view=delivery&journey=plants'
+    const loginPage = await server.inject(
+      `/login?returnUrl=${encodeURIComponent(dashboardUrl)}`
+    )
+    const $ = cheerio.load(loginPage.payload)
+    const returnUrl = $(
+      'form[action="/login/local"] input[name="returnUrl"]'
+    ).val()
+    const crumb = $('form[action="/login/local"] input[name="crumb"]').val()
+    const crumbCookie = getCookie(loginPage, 'crumb')
+
+    expect(returnUrl).toBe(dashboardUrl)
+
+    const successfulLogin = await server.inject({
+      method: 'POST',
+      url: '/login/local',
+      headers: { cookie: crumbCookie },
+      payload: { crumb, returnUrl }
+    })
+    expect(successfulLogin.statusCode).toBe(302)
+    expect(successfulLogin.headers.location).toBe(dashboardUrl)
+
+    const unsafeLogin = await server.inject({
+      method: 'POST',
+      url: '/login/local',
+      headers: { cookie: crumbCookie },
+      payload: { crumb, returnUrl: '//evil.example' }
+    })
+    expect(unsafeLogin.statusCode).toBe(302)
+    expect(unsafeLogin.headers.location).toBe('/')
+  })
+
+  test('logout requires POST and CSRF, clears auth only, and preserves Yar data', async () => {
+    await createRouteServer('local')
+    const journey = await server.inject('/test/yar-set')
+    const journeyCookie = getCookie(journey, 'session')
+    const loginPage = await server.inject({
+      url: '/login',
+      headers: { cookie: journeyCookie }
+    })
+    const $loginPage = cheerio.load(loginPage.payload)
+    const loginCrumb = $loginPage(
+      'form[action="/login/local"] input[name="crumb"]'
+    ).val()
+    const loginCrumbCookie = getCookie(loginPage, 'crumb')
+    const loginResponse = await server.inject({
+      method: 'POST',
+      url: '/login/local',
+      headers: { cookie: cookieHeader(journeyCookie, loginCrumbCookie) },
+      payload: { crumb: loginCrumb }
+    })
+    const authCookie = getCookie(loginResponse, 'auth-session')
+
+    const authenticatedPage = await server.inject({
+      url: '/',
+      headers: { cookie: cookieHeader(journeyCookie, authCookie) }
+    })
+    const $authenticatedPage = cheerio.load(authenticatedPage.payload)
+    const crumb = $authenticatedPage(
+      'form[action="/logout"] input[name="crumb"]'
+    ).val()
+    const crumbCookie = getCookie(authenticatedPage, 'crumb')
+
+    const getLogout = await server.inject('/logout')
+    expect(getLogout.statusCode).toBe(404)
+
+    const logout = await server.inject({
+      method: 'POST',
+      url: '/logout',
+      headers: {
+        cookie: cookieHeader(journeyCookie, crumbCookie, authCookie)
+      },
+      payload: { crumb }
+    })
+    expect(logout.statusCode).toBe(302)
+    expect(logout.headers.location).toBe('/login')
+    expect(
+      getSetCookies(logout).find((cookie) => cookie.startsWith('auth-session='))
+    ).toContain('Max-Age=0')
+
+    const protectedResponse = await server.inject({
+      url: '/test/protected',
+      headers: { cookie: journeyCookie }
+    })
+    const journeyAfterLogout = await server.inject({
+      url: '/test/yar-read',
+      headers: { cookie: journeyCookie }
+    })
+
+    expect(protectedResponse.statusCode).toBe(302)
+    expect(protectedResponse.headers.location).toBe(
+      '/login?returnUrl=%2Ftest%2Fprotected'
+    )
+    expect(journeyAfterLogout.result).toBe('journey-progress-retained')
+  })
+
+  test('refuses local authentication outside explicit test or development mode', async () => {
+    config.set('auth.provider', 'local')
+    config.set('isTest', false)
+    config.set('isDevelopment', false)
+    config.set('isProduction', false)
+    config.set('serviceVersion', 'fictional-deployment')
+    server = (await import('@hapi/hapi')).default.server()
+
+    await expect(server.register(auth)).rejects.toThrow(
+      'Local authentication is only available in development or tests'
+    )
+  })
+})

@@ -6,6 +6,16 @@ import { config } from '#/config/config.js'
 const logConfig = config.get('log')
 const serviceName = config.get('serviceName')
 const serviceVersion = config.get('serviceVersion')
+const mandatoryRedactions = [
+  'req.query',
+  'req.headers',
+  'res.headers',
+  'queryParams',
+  'payload'
+]
+const redactionPaths = [
+  ...new Set([...mandatoryRedactions, ...logConfig.redact])
+]
 
 const formatters = {
   ecs: {
@@ -21,7 +31,7 @@ export const loggerOptions = {
   enabled: logConfig.enabled,
   ignorePaths: ['/health'],
   redact: {
-    paths: logConfig.redact,
+    paths: redactionPaths,
     remove: true
   },
   level: logConfig.level,

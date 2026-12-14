@@ -25,6 +25,52 @@
   display: contents;
 }
 
+.defra-header__account {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 16rem;
+  min-width: 0;
+  font-family: Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.defra-header__account-name {
+  overflow: hidden;
+  max-width: 100%;
+  margin: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.defra-header__sign-out-form {
+  margin: 0;
+}
+
+.defra-header__sign-out {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: $defra-green;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.defra-header__sign-out:hover {
+  color: $defra-green-hover;
+  text-decoration-thickness: 2px;
+}
+
+.defra-header__sign-out:focus {
+  outline: 3px solid $app-yellow;
+  outline-offset: 2px;
+  background-color: $app-yellow;
+  color: $defra-black;
+}
+
 .defra-header__logo {
   width: auto;
   height: 60px;
@@ -168,6 +214,11 @@
 @media (max-width: $defra-mobile-max-width) {
   .defra-header__inner {
     gap: 12px;
+  }
+
+  .defra-header__account {
+    max-width: 7.5rem;
+    font-size: 12px;
   }
 
   .defra-header__logo {

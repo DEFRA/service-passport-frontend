@@ -18,13 +18,13 @@ export const dashboard = {
           method: 'GET',
           path: '/dashboard',
           handler: showDashboard,
-          options: { validate: { query } }
+          options: { auth: 'session', validate: { query } }
         },
         {
           method: 'GET',
           path: '/dashboard/route',
           handler: showFullRoute,
-          options: { validate: { query } }
+          options: { auth: 'session', validate: { query } }
         }
       ])
     }

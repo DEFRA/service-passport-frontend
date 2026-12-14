@@ -2,8 +2,7 @@ import inert from '@hapi/inert'
 
 import { journey } from '../routes/journey/index.js'
 import { dashboard } from '../routes/dashboard/index.js'
-import { signIn } from '../routes/sign-in/index.js'
-import { passwordGate } from './password-gate.js'
+import { login } from '../routes/login/index.js'
 import { health } from '../routes/health/index.js'
 import { cookies } from '../routes/cookies/controller.js'
 import { serveStaticFiles } from './serve-static-files.js'
@@ -20,26 +19,10 @@ export const router = {
       await server.register([cookies])
 
       // Application specific routes, add your own routes here
-      await server.register([passwordGate, signIn, journey, dashboard])
+      await server.register([login, journey, dashboard])
 
       // Static assets
-      if (!config.get('isProduction') && !config.get('isTest')) {
-        await (async () => {
-          const createViteServer = (await import('vite')).createServer
-          const vite = await createViteServer({
-            server: { middlewareMode: true },
-            appType: 'custom'
-          })
-
-          await server.register({
-            plugin: (await import('@defra/hapi-connect')).default,
-            options: {
-              path: '/public',
-              middleware: [vite.middlewares]
-            }
-          })
-        })()
-      } else {
+      if (config.get('isProduction') || config.get('isTest')) {
         server.register(serveStaticFiles)
       }
     }

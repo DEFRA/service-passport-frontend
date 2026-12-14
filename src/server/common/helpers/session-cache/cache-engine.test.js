@@ -1,22 +1,17 @@
-import { vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { Engine as CatboxRedis } from '@hapi/catbox-redis'
 import { Engine as CatboxMemory } from '@hapi/catbox-memory'
 
-import { getCacheEngine } from './cache-engine.js'
+import { createCacheEngine } from './cache-engine.js'
+import { buildRedisClient } from '../redis-client.js'
 import { config } from '#/config/config.js'
 
 const mockLoggerInfo = vi.fn()
 const mockLoggerError = vi.fn()
 
-vi.mock('ioredis', () => ({
-  ...vi.importActual('ioredis'),
-  Cluster: vi.fn(function () {
-    return { on: () => ({}) }
-  }),
-  Redis: vi.fn(function () {
-    return { on: () => ({}) }
-  })
+vi.mock('../redis-client.js', () => ({
+  buildRedisClient: vi.fn()
 }))
 vi.mock('@hapi/catbox-redis')
 vi.mock('@hapi/catbox-memory')
@@ -27,57 +22,71 @@ vi.mock('../logging/logger.js', () => ({
   })
 }))
 
-describe('#getCacheEngine', () => {
-  describe('When Redis cache engine has been requested', () => {
-    beforeEach(() => {
-      getCacheEngine('redis')
-    })
+describe('#createCacheEngine', () => {
+  let redisClient
 
-    test('Should setup Redis cache', () => {
-      expect(CatboxRedis).toHaveBeenCalledWith(expect.any(Object))
-    })
-
-    test('Should log expected Redis message', () => {
-      expect(mockLoggerInfo).toHaveBeenCalledWith('Using Redis session cache')
-    })
+  beforeEach(() => {
+    config.set('isProduction', false)
+    redisClient = {
+      status: 'ready',
+      quit: vi.fn(async () => 'OK'),
+      disconnect: vi.fn()
+    }
+    buildRedisClient.mockReturnValue(redisClient)
   })
 
-  describe('When In memory cache engine has been requested', () => {
-    beforeEach(() => {
-      getCacheEngine()
-    })
-
-    test('Should setup In memory cache', () => {
-      expect(CatboxMemory).toHaveBeenCalledTimes(1)
-    })
-
-    test('Should log expected CatBox memory message', () => {
-      expect(mockLoggerInfo).toHaveBeenCalledWith(
-        'Using Catbox Memory session cache'
-      )
-    })
+  afterEach(() => {
+    config.set('isProduction', false)
+    vi.clearAllMocks()
   })
 
-  describe('When In memory cache engine has been requested in Production', () => {
-    beforeEach(() => {
-      config.set('isProduction', true)
-      getCacheEngine()
-    })
+  test('shares one Redis client with Catbox and returns it for application use', () => {
+    const cacheResources = createCacheEngine('redis')
 
-    test('Should log Production warning message', () => {
-      expect(mockLoggerError).toHaveBeenCalledWith(
-        'Catbox Memory is for local development only, it should not be used in production!'
-      )
-    })
+    expect(buildRedisClient).toHaveBeenCalledOnce()
+    expect(CatboxRedis).toHaveBeenCalledWith({ client: redisClient })
+    expect(cacheResources.redisClient).toBe(redisClient)
+    expect(cacheResources.engine).toBeInstanceOf(CatboxRedis)
+    expect(mockLoggerInfo).toHaveBeenCalledWith('Using Redis session cache')
+  })
 
-    test('Should setup In memory cache', () => {
-      expect(CatboxMemory).toHaveBeenCalledTimes(1)
-    })
+  test('closes the Redis client once when close is called more than once', async () => {
+    const cacheResources = createCacheEngine('redis')
 
-    test('Should log expected message', () => {
-      expect(mockLoggerInfo).toHaveBeenCalledWith(
-        'Using Catbox Memory session cache'
-      )
-    })
+    await Promise.all([cacheResources.close(), cacheResources.close()])
+
+    expect(redisClient.quit).toHaveBeenCalledOnce()
+    expect(redisClient.disconnect).not.toHaveBeenCalled()
+  })
+
+  test('disconnects when graceful Redis shutdown fails', async () => {
+    const cacheResources = createCacheEngine('redis')
+    redisClient.quit.mockRejectedValueOnce(new Error('Shutdown failed'))
+
+    await expect(cacheResources.close()).rejects.toThrow('Shutdown failed')
+
+    expect(redisClient.disconnect).toHaveBeenCalledOnce()
+  })
+
+  test('uses the in-memory cache without creating a Redis client', async () => {
+    const cacheResources = createCacheEngine('memory')
+
+    expect(CatboxMemory).toHaveBeenCalledOnce()
+    expect(cacheResources.redisClient).toBeNull()
+    expect(buildRedisClient).not.toHaveBeenCalled()
+
+    await cacheResources.close()
+
+    expect(redisClient.quit).not.toHaveBeenCalled()
+  })
+
+  test('logs when the in-memory cache is selected in production', () => {
+    config.set('isProduction', true)
+
+    createCacheEngine('memory')
+
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      'Catbox Memory is for local development only, it should not be used in production!'
+    )
   })
 })

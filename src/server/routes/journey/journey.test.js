@@ -16,6 +16,7 @@ import {
 /** One visitor: keeps the session cookie and sends the CSRF crumb. */
 function visitor(server) {
   const jar = new Map()
+  let signInPromise
 
   function remember(response) {
     for (const cookie of [response.headers['set-cookie'] ?? []].flat()) {
@@ -29,7 +30,26 @@ function visitor(server) {
     return [...jar].map(([name, value]) => `${name}=${value}`).join('; ')
   }
 
+  async function signIn() {
+    const page = await server.inject({
+      method: 'GET',
+      url: '/login',
+      headers: { cookie: cookie() }
+    })
+    remember(page)
+    const crumb = page.payload.match(/name="crumb" value="([^"]+)"/)[1]
+    const response = await server.inject({
+      method: 'POST',
+      url: '/login/local',
+      headers: { cookie: cookie() },
+      payload: { crumb }
+    })
+    remember(response)
+  }
+
   async function get(url) {
+    signInPromise ??= signIn()
+    await signInPromise
     const response = await server.inject({
       method: 'GET',
       url,

@@ -34,17 +34,21 @@ describe('#errors', () => {
 
 describe('#catchAll', () => {
   const mockErrorLogger = vi.fn()
+  const mockServerLogger = vi.fn()
   const mockStack = 'Mock error stack'
   const errorPage = 'error/index'
-  const mockRequest = (statusCode) => ({
+  const mockRequest = (statusCode, path = '/ordinary', stack = mockStack) => ({
+    path,
     response: {
       isBoom: true,
-      stack: mockStack,
+      stack,
       output: {
         statusCode
       }
     },
-    logger: { error: mockErrorLogger }
+    logger: { error: mockErrorLogger },
+    server: { logger: { error: mockServerLogger } },
+    getTraceId: () => 'fictional-trace-id'
   })
   const mockToolkitView = vi.fn()
   const mockToolkitCode = vi.fn()
@@ -103,6 +107,7 @@ describe('#catchAll', () => {
     catchAll(mockRequest(statusCodes.internalServerError), mockToolkit)
 
     expect(mockErrorLogger).toHaveBeenCalledWith(mockStack)
+    expect(mockServerLogger).not.toHaveBeenCalled()
     expect(mockToolkitView).toHaveBeenCalledWith(errorPage, {
       pageTitle: 'Sorry, there is a problem with the service',
       heading: 'Sorry, there is a problem with the service',
@@ -112,5 +117,28 @@ describe('#catchAll', () => {
     expect(mockToolkitCode).toHaveBeenCalledWith(
       statusCodes.internalServerError
     )
+  })
+
+  test('A callback server error logs only a fixed category, status and trace ID', () => {
+    const marker = 'fictional-callback-error-marker'
+    catchAll(
+      mockRequest(
+        statusCodes.internalServerError,
+        '/login/callback',
+        `Error: ${marker}`
+      ),
+      mockToolkit
+    )
+
+    expect(mockErrorLogger).not.toHaveBeenCalled()
+    expect(mockServerLogger).toHaveBeenCalledWith(
+      {
+        category: 'authentication_callback_failure',
+        statusCode: statusCodes.internalServerError,
+        trace: { id: 'fictional-trace-id' }
+      },
+      'Authentication callback failed'
+    )
+    expect(JSON.stringify(mockServerLogger.mock.calls)).not.toContain(marker)
   })
 })

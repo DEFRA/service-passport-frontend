@@ -59,12 +59,70 @@ describe('context and cache', () => {
         expect(contextResult).toMatchObject({
           assetPath: '/public/assets',
           breadcrumbs: [],
+          authenticatedUser: null,
           getAssetPath: expect.any(Function),
           navigation: expect.arrayContaining([
             expect.objectContaining({ text: 'Passport', current: false })
           ]),
           serviceName: 'Service Passport',
           serviceUrl: '/'
+        })
+      })
+
+      test('exposes the verified session display name when authenticated', () => {
+        const authenticatedContext = contextImport.context({
+          ...mockRequest,
+          auth: {
+            isAuthenticated: true,
+            strategy: 'session',
+            credentials: { displayName: 'Fictional User' }
+          }
+        })
+
+        expect(authenticatedContext.authenticatedUser).toEqual({
+          displayName: 'Fictional User'
+        })
+      })
+
+      test('does not expose credentials for unauthenticated requests', () => {
+        const unauthenticatedContext = contextImport.context({
+          ...mockRequest,
+          displayName: 'Untrusted Name',
+          auth: {
+            isAuthenticated: false,
+            strategy: 'session',
+            credentials: { displayName: 'Untrusted Credential' }
+          }
+        })
+
+        expect(unauthenticatedContext.authenticatedUser).toBeNull()
+      })
+
+      test('does not expose names from a different authentication strategy', () => {
+        const otherStrategyContext = contextImport.context({
+          ...mockRequest,
+          auth: {
+            isAuthenticated: true,
+            strategy: 'other',
+            credentials: { displayName: 'Untrusted Strategy Name' }
+          }
+        })
+
+        expect(otherStrategyContext.authenticatedUser).toBeNull()
+      })
+
+      test('uses a neutral fallback when the authenticated session has no name', () => {
+        const authenticatedContext = contextImport.context({
+          ...mockRequest,
+          auth: {
+            isAuthenticated: true,
+            strategy: 'session',
+            credentials: {}
+          }
+        })
+
+        expect(authenticatedContext.authenticatedUser).toEqual({
+          displayName: 'Signed-in user'
         })
       })
 
