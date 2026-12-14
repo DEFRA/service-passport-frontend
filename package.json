@@ -31,7 +31,7 @@
   },
   "imports": {
     "#/*": "./src/*",
-    "#/test-helpers/*": "./test-helpers/*"
+    "#/tests/helpers/*": "./tests/helpers/*"
   },
   "author": "Defra DDTS",
   "license": "OGL-UK-3.0",
