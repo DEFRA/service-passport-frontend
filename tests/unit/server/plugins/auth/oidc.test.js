@@ -79,7 +79,7 @@ describe('Entra OIDC', () => {
     expect(Object.fromEntries(params)).toEqual({
       client_id: settings.clientId,
       response_type: 'code',
-      response_mode: 'query',
+      response_mode: 'form_post',
       redirect_uri: 'https://service.example.test/login/callback',
       scope: 'openid profile email',
       state: first.state,

@@ -155,11 +155,11 @@ describe('authentication plugin', () => {
         handler: (_request, h) => server.authSessions.beginEntra(h)
       })
       server.route({
-        method: 'GET',
+        method: 'POST',
         path: '/login/callback',
         options: { auth: false },
         handler: async (request, h) => {
-          await server.authSessions.createEntra(request, request.query, h)
+          await server.authSessions.createEntra(request, request.payload, h)
           return h.response().code(204)
         }
       })
@@ -205,16 +205,19 @@ describe('authentication plugin', () => {
     cookie,
     { code = 'fictional-code', headers = {} } = {}
   ) {
-    const query = new URLSearchParams({
+    const payload = new URLSearchParams({
       state,
       code
     })
     return server.inject({
-      url: `/login/callback?${query}`,
+      method: 'POST',
+      url: '/login/callback',
       headers: {
+        'content-type': 'application/x-www-form-urlencoded',
         ...(cookie ? { cookie } : {}),
         ...headers
-      }
+      },
+      payload: payload.toString()
     })
   }
 
@@ -350,7 +353,9 @@ describe('authentication plugin', () => {
 
     expect(flow.response.statusCode).toBe(302)
     expect(setCookie).toContain('HttpOnly')
-    expect(setCookie).toContain('SameSite=Lax')
+    expect(setCookie).toContain('SameSite=None')
+    expect(setCookie).toContain('Secure')
+    expect(setCookie).toContain('Path=/login/callback')
     expect(setCookie).toContain('Max-Age=600')
     expect(flow.attempt).not.toHaveProperty('browserBinding')
     expect(flow.attempt.browserBindingHash).toMatch(/^[a-f0-9]{64}$/)
@@ -367,6 +372,8 @@ describe('authentication plugin', () => {
 
     expect(flow.cookie).toMatch(/^__Host-oidc-/)
     expect(cookieHeader).toContain('Secure')
+    expect(cookieHeader).toContain('SameSite=None')
+    expect(cookieHeader).toContain('HttpOnly')
     expect(cookieHeader).toContain('Path=/')
   })
 
@@ -407,11 +414,14 @@ describe('authentication plugin', () => {
     expect(stored).not.toHaveProperty('refreshToken')
     expect(cookie).not.toContain('fictional-access-token')
     expect(cookie).not.toContain('fictional-refresh-token')
-    expect(
-      getCookies(login).find((value) =>
-        value.startsWith(`${flow.cookie.split('=')[0]}=`)
-      )
-    ).toContain('Max-Age=0')
+    const clearedCookie = getCookies(login).find((value) =>
+      value.startsWith(`${flow.cookie.split('=')[0]}=`)
+    )
+    expect(clearedCookie).toContain('Max-Age=0')
+    expect(clearedCookie).toContain('SameSite=None')
+    expect(clearedCookie).toContain('Secure')
+    expect(clearedCookie).toContain('HttpOnly')
+    expect(clearedCookie).toContain('Path=/login/callback')
   })
 
   test('rejects copied callbacks without the initiating browser cookie', async () => {

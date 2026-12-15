@@ -15,7 +15,7 @@ const sessionState = Joi.string().max(512)
 const returnUrl = Joi.string().max(2000)
 const loginQuery = Joi.object({ returnUrl }).unknown(false)
 
-const callbackQuery = Joi.alternatives()
+const callbackPayload = Joi.alternatives()
   .try(
     Joi.object({
       code: Joi.string().min(1).max(4096).required(),
@@ -36,10 +36,10 @@ function getSafeReturnUrl(value) {
   return isSafeRedirect(value) ? value : successPath
 }
 
-function getSingleValidState(query) {
-  const states = Array.isArray(query?.state)
-    ? [...new Set(query.state)]
-    : [query?.state]
+function getSingleValidState(payload) {
+  const states = Array.isArray(payload?.state)
+    ? [...new Set(payload.state)]
+    : [payload?.state]
 
   if (states.length !== 1 || typeof states[0] !== 'string') {
     return undefined
@@ -63,7 +63,7 @@ function getAuthSessions(server) {
 }
 
 async function callbackValidationFailure(request, h) {
-  const callbackState = getSingleValidState(request.query)
+  const callbackState = getSingleValidState(request.payload)
   if (callbackState) {
     const authSessions = getAuthSessions(request.server)
     try {
@@ -112,14 +112,18 @@ export const localLoginController = {
 export const loginCallbackController = {
   options: {
     auth: false,
+    plugins: { crumb: false },
+    payload: {
+      allow: 'application/x-www-form-urlencoded'
+    },
     validate: {
-      query: callbackQuery,
+      payload: callbackPayload,
       failAction: callbackValidationFailure
     }
   },
   async handler(request, h) {
     const authSessions = getAuthSessions(request.server)
-    const { code, error, state } = request.query
+    const { code, error, state } = request.payload
 
     if (error) {
       try {
@@ -148,4 +152,4 @@ export const logoutController = {
   }
 }
 
-export { callbackQuery, callbackValidationFailure }
+export { callbackPayload, callbackValidationFailure }

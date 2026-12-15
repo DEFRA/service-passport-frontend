@@ -147,11 +147,16 @@ describe('login routes', () => {
     return { attempt, bindingCookie, cookieName, response, state }
   }
 
-  async function injectCallback(state, cookie, extraQuery = {}) {
-    const query = new URLSearchParams({ state, ...extraQuery })
+  async function injectCallback(state, cookie, extraPayload = {}) {
+    const payload = new URLSearchParams({ state, ...extraPayload })
     return server.inject({
-      url: `/login/callback?${query}`,
-      headers: cookie ? { cookie } : {}
+      method: 'POST',
+      url: '/login/callback',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        ...(cookie ? { cookie } : {})
+      },
+      payload: payload.toString()
     })
   }
 
@@ -205,8 +210,15 @@ describe('login routes', () => {
     const authorizationParams = new URL(flow.response.headers.location)
       .searchParams
     expect(authorizationParams.get('response_type')).toBe('code')
-    expect(authorizationParams.get('response_mode')).toBe('query')
+    expect(authorizationParams.get('response_mode')).toBe('form_post')
     expect(authorizationParams.get('code_challenge_method')).toBe('S256')
+    const bindingCookie = getSetCookies(flow.response).find((cookie) =>
+      cookie.startsWith(`${flow.cookieName}=`)
+    )
+    expect(bindingCookie).toContain('SameSite=None')
+    expect(bindingCookie).toContain('Secure')
+    expect(bindingCookie).toContain('HttpOnly')
+    expect(bindingCookie).toContain('Max-Age=600')
 
     const response = await injectCallback(flow.state, flow.bindingCookie, {
       code: 'fictional-code'
@@ -240,6 +252,13 @@ describe('login routes', () => {
         cookie.startsWith(`${flow.cookieName}=`)
       )
     ).toContain('Max-Age=0')
+    const logoutWithoutCrumb = await server.inject({
+      method: 'POST',
+      url: '/logout',
+      headers: { cookie: authCookie },
+      payload: {}
+    })
+    expect(logoutWithoutCrumb.statusCode).toBe(403)
   })
 
   test('preserves dashboard selection through Entra sign-in', async () => {
@@ -353,7 +372,7 @@ describe('login routes', () => {
     ).toContain('Max-Age=0')
   })
 
-  test('rejects malformed callback queries without exposing submitted values', async () => {
+  test('rejects malformed callback payloads without exposing submitted values', async () => {
     await createRouteServer('entra')
 
     const response = await injectCallback('not-valid-state', undefined, {
@@ -364,6 +383,96 @@ describe('login routes', () => {
     expect(response.statusCode).toBe(400)
     expect(response.payload).not.toContain('fictional-invalid-code')
     expect(response.payload).not.toContain('fictional-unexpected-value')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['missing code', {}],
+    ['empty code', { code: '' }],
+    ['oversized code', { code: 'x'.repeat(4097) }],
+    [
+      'success and error together',
+      { code: 'fictional-code', error: 'access_denied' }
+    ],
+    ['empty state', { code: 'fictional-code', state: '' }]
+  ])('rejects a callback payload with %s', async (_label, payload) => {
+    await createRouteServer('entra')
+    const flow = await startEntraLogin()
+
+    const response = await injectCallback(
+      flow.state,
+      flow.bindingCookie,
+      payload
+    )
+
+    expect(response.statusCode).toBe(400)
+    expect(getCookie(response, 'auth-session')).toBeUndefined()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  test.each(['code', 'state'])(
+    'rejects duplicate %s form fields',
+    async (field) => {
+      await createRouteServer('entra')
+      const flow = await startEntraLogin()
+      const payload = new URLSearchParams({
+        code: 'fictional-code',
+        state: flow.state
+      })
+      payload.append(field, payload.get(field))
+
+      const response = await server.inject({
+        method: 'POST',
+        url: '/login/callback',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: flow.bindingCookie
+        },
+        payload: payload.toString()
+      })
+
+      expect(response.statusCode).toBe(400)
+      expect(getCookie(response, 'auth-session')).toBeUndefined()
+      expect(fetchMock).not.toHaveBeenCalled()
+    }
+  )
+
+  test('does not use callback query parameters as a substitute for the form payload', async () => {
+    await createRouteServer('entra')
+    const flow = await startEntraLogin()
+    const consumeSpy = vi.spyOn(server.app.oidcAttemptStore, 'consumeAttempt')
+    const query = new URLSearchParams({
+      state: flow.state,
+      code: 'fictional-code'
+    })
+
+    const response = await server.inject({
+      method: 'POST',
+      url: `/login/callback?${query}`,
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: flow.bindingCookie
+      },
+      payload: ''
+    })
+
+    expect(response.statusCode).toBe(400)
+    expect(consumeSpy).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  test('rejects non-form callback payloads', async () => {
+    await createRouteServer('entra')
+    const flow = await startEntraLogin()
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/login/callback',
+      headers: { cookie: flow.bindingCookie },
+      payload: { state: flow.state, code: 'fictional-code' }
+    })
+
+    expect(response.statusCode).toBe(415)
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -378,18 +487,23 @@ describe('login routes', () => {
 
     const response = await injectCallback(flow.state, flow.bindingCookie, {
       code: 'fictional-code',
-      unexpected: 'fictional-extra-query'
+      unexpected: 'fictional-extra-payload'
     })
 
     expect(response.statusCode).toBe(400)
     expect(consumeSpy).toHaveBeenCalledTimes(1)
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(response.payload).not.toContain('fictional-extra-query')
+    expect(response.payload).not.toContain('fictional-extra-payload')
     expect(
       getSetCookies(response).find((cookie) =>
         cookie.startsWith(`${flow.cookieName}=`)
       )
     ).toContain('Max-Age=0')
+    const replay = await injectCallback(flow.state, flow.bindingCookie, {
+      code: 'fictional-code'
+    })
+    expect(replay.statusCode).toBe(401)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   test('handles an Entra error response generically and consumes the attempt once', async () => {
@@ -418,15 +532,24 @@ describe('login routes', () => {
     ).toContain('Max-Age=0')
   })
 
-  test('rejects non-GET callback requests', async () => {
+  test('rejects GET callbacks without consuming the login attempt', async () => {
     await createRouteServer('entra')
+    const flow = await startEntraLogin()
+    const consumeSpy = vi.spyOn(server.app.oidcAttemptStore, 'consumeAttempt')
+    const query = new URLSearchParams({
+      state: flow.state,
+      code: 'fictional-code'
+    })
 
     const response = await server.inject({
-      method: 'POST',
-      url: '/login/callback'
+      method: 'GET',
+      url: `/login/callback?${query}`,
+      headers: { cookie: flow.bindingCookie }
     })
 
     expect(response.statusCode).toBe(404)
+    expect(consumeSpy).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   test('redirects unauthenticated page requests and rejects protected POSTs', async () => {

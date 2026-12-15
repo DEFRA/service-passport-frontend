@@ -67,7 +67,7 @@ describe('request logger sensitive-data handling', () => {
         handler: (_request, h) => h.response().code(204)
       },
       {
-        method: 'GET',
+        method: 'POST',
         path: '/login/callback',
         handler: () => {
           throw new Error(markerValues[7])
@@ -109,12 +109,17 @@ describe('request logger sensitive-data handling', () => {
 
   test('does not log callback request details or raw callback errors', async () => {
     const response = await server.inject({
-      method: 'GET',
-      url: `/login/callback?code=${markerValues[0]}&state=${markerValues[1]}`,
+      method: 'POST',
+      url: '/login/callback',
       headers: {
+        'content-type': 'application/x-www-form-urlencoded',
         authorization: `Bearer ${markerValues[4]}`,
         cookie: `oidc=${markerValues[3]}`
-      }
+      },
+      payload: new URLSearchParams({
+        code: markerValues[0],
+        state: markerValues[1]
+      }).toString()
     })
 
     const logs = logOutput()

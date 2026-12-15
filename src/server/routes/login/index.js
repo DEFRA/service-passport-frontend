@@ -28,7 +28,7 @@ export const login = {
 
       if (config.get('auth.provider') === 'entra') {
         routes.push({
-          method: 'GET',
+          method: 'POST',
           path: '/login/callback',
           ...loginCallbackController
         })

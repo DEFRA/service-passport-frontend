@@ -40,7 +40,7 @@ function buildAuthorizationRequest() {
   url.search = new URLSearchParams({
     client_id: clientId,
     response_type: 'code',
-    response_mode: 'query',
+    response_mode: 'form_post',
     redirect_uri: redirectUri,
     scope: 'openid profile email',
     state,

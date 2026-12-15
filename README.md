@@ -152,6 +152,14 @@ HTTP(S) URLs without embedded credentials; both must use HTTPS in production.
 HTTP localhost URLs are not a production exception. Local fake-user
 authentication does not require Entra settings.
 
+Entra returns authorization responses by form POST to `/login/callback`; GET
+callbacks are not supported. Register the exact callback URI as a Web redirect
+URI in Entra and ensure ingress permits form POSTs without logging callback
+bodies. The short-lived browser-binding cookies use `SameSite=None; Secure;
+HttpOnly`, so real Entra sign-in requires a browser-compatible HTTPS setup,
+including during local testing. Only this callback is exempt from Crumb;
+local fictional-user sign-in and logout retain CSRF protection.
+
 `ENTRA_CLIENT_AUTH` defaults to `secret`, which requires `ENTRA_CLIENT_SECRET`.
 The alternative, `federated`, uses AWS STS and the settings
 `ENTRA_FEDERATED_AUDIENCE` (default `service_passport_frontend`),

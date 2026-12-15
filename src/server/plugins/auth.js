@@ -32,9 +32,9 @@ function getBrowserBindingCookieOptions() {
   return {
     path: isSecure ? '/' : callbackPath,
     ttl: attemptTtlMs,
-    isSecure,
+    isSecure: true,
     isHttpOnly: true,
-    isSameSite: 'Lax'
+    isSameSite: 'None'
   }
 }
 
