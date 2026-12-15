@@ -38,11 +38,10 @@
 }
 
 .defra-header__account-name {
-  overflow: hidden;
   max-width: 100%;
   margin: 0;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .defra-header__sign-out-form {
@@ -213,12 +212,19 @@
 
 @media (max-width: $defra-mobile-max-width) {
   .defra-header__inner {
+    grid-template-columns: auto minmax(0, 1fr);
     gap: 12px;
   }
 
   .defra-header__account {
-    max-width: 7.5rem;
+    grid-column: 1 / -1;
+    align-items: flex-start;
+    max-width: none;
     font-size: 12px;
+  }
+
+  .defra-header__account-name {
+    text-align: left;
   }
 
   .defra-header__logo {
@@ -229,9 +235,11 @@
   .defra-header__service-name:link,
   .defra-header__service-name:visited,
   .defra-header__service-name:hover {
+    min-width: 0;
     font-size: 18px;
     // 18px bold is not large text, so the lighter green fails here.
     color: $defra-green;
+    overflow-wrap: anywhere;
   }
 
   // The toggle only shows once the script has run. Without it the links

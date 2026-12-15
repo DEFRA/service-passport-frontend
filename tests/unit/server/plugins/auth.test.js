@@ -264,6 +264,19 @@ describe('authentication plugin', () => {
 
     expect(response.statusCode).toBe(200)
     expect(response.result.credentials.subject).toBe('fictional-subject')
+    expect(response.result.credentials.displayName).toBe(
+      'Fictional Development User'
+    )
+    expect(
+      authCache.get({
+        segment: 'auth-session',
+        id: response.result.credentials.sessionId
+      }).item
+    ).toEqual({
+      provider: 'local',
+      subject: 'fictional-subject',
+      displayName: 'Fictional Development User'
+    })
     expect(Object.keys(response.result.cookie)).toEqual(['sessionId'])
     expect(response.result.cookie.sessionId).toBe(
       response.result.credentials.sessionId

@@ -483,7 +483,7 @@ describe('login routes', () => {
       method: 'POST',
       url: '/login/local',
       headers: { cookie: cookieHeader(journeyCookie, crumbCookie) },
-      payload: { crumb }
+      payload: { crumb, displayName: 'Fictional Browser-Supplied Name' }
     })
     const authCookie = getCookie(loginResponse, 'auth-session')
 
@@ -496,6 +496,19 @@ describe('login routes', () => {
     })
     expect(protectedResponse.statusCode).toBe(200)
     expect(protectedResponse.result.subject).toBe('local-development-user')
+    expect(protectedResponse.result.displayName).toBe(
+      'Fictional Development User'
+    )
+
+    const authenticatedPage = await server.inject({
+      url: '/',
+      headers: { cookie: cookieHeader(journeyCookie, authCookie) }
+    })
+    const $authenticatedPage = cheerio.load(authenticatedPage.payload)
+    expect(authenticatedPage.statusCode).toBe(200)
+    expect($authenticatedPage('.defra-header__account-name').text()).toBe(
+      'Signed in as Fictional Development User'
+    )
 
     const noCrumb = await server.inject({
       method: 'POST',

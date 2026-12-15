@@ -270,7 +270,11 @@ const auth = {
           if (typeof subject !== 'string' || !subject.trim()) {
             throw Boom.badRequest('A local subject is required')
           }
-          await storeSession(request, { provider: 'local', subject })
+          await storeSession(request, {
+            provider: 'local',
+            subject,
+            displayName: 'Fictional Development User'
+          })
         },
         async clear(request) {
           const sessionId = request.auth.credentials?.sessionId

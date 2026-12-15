@@ -58,7 +58,7 @@ describe('Dashboard', () => {
     expect(text($, 'main')).toContain(data.service.caption)
     expect(text($, 'main')).toContain(data.service.targetGoLive)
     expect(text($, '.defra-header__account-name')).toBe(
-      'Signed in as Signed-in user'
+      'Signed in as Fictional Development User'
     )
     expect($('form[action="/logout"][method="post"]')).toHaveLength(1)
     expect($('form[action="/logout"] input[name="crumb"]').val()).toBeTruthy()
