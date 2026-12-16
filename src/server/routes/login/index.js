@@ -4,13 +4,21 @@ import {
   loginCallbackController,
   loginController,
   localLoginController,
-  logoutController
+  logoutController,
+  signedOutController,
+  signedOutCookie
 } from './controller.js'
 
 export const login = {
   plugin: {
     name: 'login',
     register(server) {
+      server.state(signedOutCookie, {
+        isHttpOnly: true,
+        isSecure: config.get('session.cookie.secure'),
+        isSameSite: 'Lax',
+        path: '/'
+      })
       const routes = [
         {
           method: 'GET',
@@ -23,6 +31,12 @@ export const login = {
           path: '/logout',
           options: { auth: 'session' },
           handler: logoutController.handler
+        },
+        {
+          method: 'GET',
+          path: '/signed-out',
+          options: { auth: false },
+          handler: signedOutController.handler
         }
       ]
 

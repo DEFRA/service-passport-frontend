@@ -108,6 +108,7 @@ describe('server authentication integration', () => {
       'GET /cookies',
       'GET /health',
       'GET /login',
+      'GET /signed-out',
       'POST /login/callback',
       'GET /public/{param*}',
       'POST /cookies'
@@ -139,6 +140,7 @@ describe('server authentication integration', () => {
       'GET /favicon.ico',
       'GET /health',
       'GET /login',
+      'GET /signed-out',
       'POST /login/callback',
       `GET ${config.get('assetPath')}/{param*}`,
       'POST /cookies'

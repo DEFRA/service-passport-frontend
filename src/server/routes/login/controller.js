@@ -9,11 +9,15 @@ const authenticationUnavailable = 'Authentication service unavailable'
 const statePattern = /^[A-Za-z0-9_-]{43}$/
 const successPath = '/'
 const localSubject = 'local-development-user'
+export const signedOutCookie = 'auth-signed-out'
 
 const state = Joi.string().pattern(statePattern).required()
 const sessionState = Joi.string().max(512)
 const returnUrl = Joi.string().max(2000)
-const loginQuery = Joi.object({ returnUrl }).unknown(false)
+const loginQuery = Joi.object({
+  returnUrl,
+  signIn: Joi.string().valid('1')
+}).unknown(false)
 
 const callbackPayload = Joi.alternatives()
   .try(
@@ -94,6 +98,19 @@ export const loginController = {
         returnUrl: safeReturnUrl
       })
     }
+    if (request.state[signedOutCookie] && request.query.signIn !== '1') {
+      const query = new URLSearchParams({ signIn: '1' })
+      if (safeReturnUrl !== successPath) {
+        query.set('returnUrl', safeReturnUrl)
+      }
+      return h.view('login/signed-out', {
+        pageTitle: 'You have signed out',
+        signInUrl: `/login?${query}`
+      })
+    }
+    if (request.state[signedOutCookie]) {
+      h.unstate(signedOutCookie)
+    }
     return authSessions.beginEntra(h, safeReturnUrl)
   }
 }
@@ -148,7 +165,20 @@ export const loginCallbackController = {
 export const logoutController = {
   async handler(request, h) {
     await getAuthSessions(request.server).clear(request)
+    if (config.get('auth.provider') === 'entra') {
+      h.state(signedOutCookie, '1')
+      return h.redirect('/signed-out')
+    }
     return h.redirect('/login')
+  }
+}
+
+export const signedOutController = {
+  handler(_request, h) {
+    return h.view('login/signed-out', {
+      pageTitle: 'You have signed out',
+      signInUrl: '/login?signIn=1'
+    })
   }
 }
 

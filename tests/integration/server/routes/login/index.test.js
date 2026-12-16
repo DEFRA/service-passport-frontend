@@ -742,6 +742,80 @@ describe('login routes', () => {
     expect(journeyAfterLogout.result).toBe('journey-progress-retained')
   })
 
+  test('Entra logout requires an explicit choice before signing in again', async () => {
+    await createRouteServer('entra')
+    const flow = await startEntraLogin()
+    const callback = await injectCallback(flow.state, flow.bindingCookie, {
+      code: 'fictional-code'
+    })
+    const authCookie = getCookie(callback, 'auth-session')
+    const authenticatedPage = await server.inject({
+      url: '/',
+      headers: { cookie: authCookie }
+    })
+    const crumb = cheerio
+      .load(authenticatedPage.payload)(
+        'form[action="/logout"] input[name="crumb"]'
+      )
+      .val()
+    const crumbCookie = getCookie(authenticatedPage, 'crumb')
+    const logout = await server.inject({
+      method: 'POST',
+      url: '/logout',
+      headers: { cookie: cookieHeader(authCookie, crumbCookie) },
+      payload: { crumb }
+    })
+    const signedOutCookie = getCookie(logout, 'auth-signed-out')
+
+    expect(logout.statusCode).toBe(302)
+    expect(logout.headers.location).toBe('/signed-out')
+    expect(signedOutCookie).toBeTruthy()
+    expect(
+      getSetCookies(logout).find((cookie) => cookie.startsWith('auth-session='))
+    ).toContain('Max-Age=0')
+
+    const signedOutPage = await server.inject({
+      url: logout.headers.location,
+      headers: { cookie: signedOutCookie }
+    })
+    expect(signedOutPage.statusCode).toBe(200)
+    expect(signedOutPage.payload).toContain('You have signed out')
+    expect(
+      cheerio.load(signedOutPage.payload)('a[href="/login?signIn=1"]')
+    ).toHaveLength(1)
+
+    const protectedPage = await server.inject({
+      url: '/test/protected',
+      headers: { cookie: cookieHeader(authCookie, signedOutCookie) }
+    })
+    expect(protectedPage.statusCode).toBe(302)
+    expect(protectedPage.headers.location).toBe(
+      '/login?returnUrl=%2Ftest%2Fprotected'
+    )
+
+    const loginPage = await server.inject({
+      url: protectedPage.headers.location,
+      headers: { cookie: signedOutCookie }
+    })
+    expect(loginPage.statusCode).toBe(200)
+    const signInLink = cheerio
+      .load(loginPage.payload)('a[href^="/login?"]')
+      .attr('href')
+    expect(signInLink).toBe('/login?signIn=1&returnUrl=%2Ftest%2Fprotected')
+
+    const signIn = await server.inject({
+      url: signInLink,
+      headers: { cookie: signedOutCookie }
+    })
+    expect(signIn.statusCode).toBe(302)
+    expect(new URL(signIn.headers.location).origin).toBe(entra.authorityHost)
+    expect(
+      getSetCookies(signIn).find((cookie) =>
+        cookie.startsWith('auth-signed-out=')
+      )
+    ).toContain('Max-Age=0')
+  })
+
   test('refuses local authentication outside explicit test or development mode', async () => {
     config.set('auth.provider', 'local')
     config.set('isTest', false)
