@@ -29,7 +29,7 @@ export const login = {
         {
           method: 'POST',
           path: '/logout',
-          options: { auth: 'session' },
+          options: { auth: { strategy: 'session', mode: 'try' } },
           handler: logoutController.handler
         },
         {

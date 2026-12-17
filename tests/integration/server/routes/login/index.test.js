@@ -728,6 +728,76 @@ describe('login routes', () => {
     expect(journeyAfterLogout.result).toBeNull()
   })
 
+  test('signs out and clears journey data after the Entra session expires', async () => {
+    await createRouteServer('entra', { 'session.cache.ttl': 300_000 })
+    const journey = await server.inject('/test/yar-set')
+    const journeyCookie = getCookie(journey, 'session')
+    const flow = await startEntraLogin()
+    const callback = await injectCallback(flow.state, flow.stateCookie, {
+      code: 'fictional-code'
+    })
+    const authCookie = getCookie(callback, 'auth-session')
+    const authenticatedPage = await server.inject({
+      url: '/',
+      headers: { cookie: cookieHeader(journeyCookie, authCookie) }
+    })
+    const crumb = cheerio
+      .load(authenticatedPage.payload)(
+        'form[action="/logout"] input[name="crumb"]'
+      )
+      .val()
+    const crumbCookie = getCookie(authenticatedPage, 'crumb')
+
+    expect(journeyCookie).toBeTruthy()
+    expect(authCookie).toBeTruthy()
+    expect(crumb).toBeTruthy()
+    expect(crumbCookie).toBeTruthy()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
+
+    const logout = await server.inject({
+      method: 'POST',
+      url: '/logout',
+      headers: {
+        cookie: cookieHeader(journeyCookie, authCookie, crumbCookie)
+      },
+      payload: { crumb }
+    })
+    const signedOutCookie = getCookie(logout, 'auth-signed-out')
+    const clearedJourneyCookie = getCookie(logout, 'session')
+
+    expect(logout.statusCode).toBe(302)
+    expect(logout.headers.location).toBe('/signed-out')
+    expect(signedOutCookie).toBeTruthy()
+    expect(
+      getSetCookies(logout).find((cookie) => cookie.startsWith('auth-session='))
+    ).toContain('Max-Age=0')
+    expect(clearedJourneyCookie).toBeTruthy()
+    expect(clearedJourneyCookie).not.toBe(journeyCookie)
+
+    const journeyAfterLogout = await server.inject({
+      url: '/test/yar-read',
+      headers: { cookie: clearedJourneyCookie }
+    })
+    expect(journeyAfterLogout.result).toBeNull()
+
+    const loginPage = await server.inject({
+      url: '/login',
+      headers: { cookie: signedOutCookie }
+    })
+    expect(loginPage.statusCode).toBe(200)
+    expect(
+      cheerio.load(loginPage.payload)('a[href="/login?signIn=1"]')
+    ).toHaveLength(1)
+
+    const noCrumb = await server.inject({
+      method: 'POST',
+      url: '/logout',
+      headers: { cookie: cookieHeader(clearedJourneyCookie, signedOutCookie) },
+      payload: {}
+    })
+    expect(noCrumb.statusCode).toBe(403)
+  })
+
   test('Entra logout requires an explicit choice before signing in again', async () => {
     await createRouteServer('entra')
     const flow = await startEntraLogin()
