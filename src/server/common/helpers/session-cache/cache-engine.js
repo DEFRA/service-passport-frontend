@@ -45,5 +45,5 @@ export function createCacheEngine(engine) {
     return closePromise
   }
 
-  return { engine: cacheEngine, redisClient, close }
+  return { engine: cacheEngine, close }
 }

@@ -155,16 +155,19 @@ authentication does not require Entra settings.
 Entra returns authorization responses by form POST to `/login/callback`; GET
 callbacks are not supported. Register the exact callback URI as a Web redirect
 URI in Entra and ensure ingress permits form POSTs without logging callback
-bodies. The short-lived browser-binding cookies use `SameSite=None; Secure;
-HttpOnly`, so real Entra sign-in requires a browser-compatible HTTPS setup,
-including during local testing. Only this callback is exempt from Crumb;
+bodies. Each login attempt's state, nonce, PKCE verifier and return URL are held
+in a short-lived, sealed Hapi state cookie using `SameSite=None; Secure;
+HttpOnly`. Starting another sign-in in the same browser replaces the pending
+attempt. Real Entra sign-in therefore requires a browser-compatible HTTPS
+setup, including during local testing. Only this callback is exempt from Crumb;
 local fictional-user sign-in and logout retain CSRF protection.
 
-Signing out of Service Passport clears its session but does not sign the user
-out of Entra. In the same browser, signing in again requires an explicit choice;
-an existing Entra session may then sign the user in without another prompt.
-Expired sessions are not renewed automatically. Protected form submissions
-return an error rather than replaying the submitted action after sign-in.
+Signing out of Service Passport clears its authentication and journey session
+data. It does not sign the user out of Entra. In the same browser, signing in
+again requires an explicit choice; an existing Entra session may then sign the
+user in without another prompt. Expired sessions are not renewed automatically.
+Protected form submissions return an error rather than replaying the submitted
+action after sign-in.
 
 `ENTRA_CLIENT_AUTH` defaults to `secret`, which requires `ENTRA_CLIENT_SECRET`.
 The alternative, `federated`, uses AWS STS and the settings

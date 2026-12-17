@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 
 import { Engine as CatboxMemory } from '@hapi/catbox-memory'
 import Hapi from '@hapi/hapi'
@@ -7,7 +7,6 @@ import { vi } from 'vitest'
 
 import { config } from '#/config/config.js'
 import { auth } from '#/server/plugins/auth.js'
-import { createAttemptStore } from '#/server/plugins/auth/attempt-store.js'
 
 const { getSigningKey, createJwks } = vi.hoisted(() => {
   const getSigningKey = vi.fn()
@@ -98,8 +97,6 @@ describe('authentication plugin', () => {
     server = Hapi.server({
       cache: [{ name: 'auth-test', engine: authCache }]
     })
-    server.app.oidcAttemptStore =
-      provider === 'entra' ? createAttemptStore() : {}
 
     try {
       await server.register(auth)
@@ -169,23 +166,13 @@ describe('authentication plugin', () => {
   }
 
   async function startEntra() {
-    let attempt
-    const attemptStore = server.app.oidcAttemptStore
-    const storeAttempt = attemptStore.storeAttempt.bind(attemptStore)
-    const storeSpy = vi
-      .spyOn(attemptStore, 'storeAttempt')
-      .mockImplementation((state, value) => {
-        attempt = value
-        return storeAttempt(state, value)
-      })
-
     const response = await server.inject('/test/entra-start')
-    storeSpy.mockRestore()
-    const state = new URL(response.headers.location).searchParams.get('state')
-    const cookie = getCookie(
-      response,
-      (value) => value.startsWith('oidc-') || value.startsWith('__Host-oidc-')
+    const authorizationParams = new URL(response.headers.location).searchParams
+    const state = authorizationParams.get('state')
+    const cookie = getCookie(response, (value) =>
+      value.startsWith('entra-oidc=')
     )
+    const attempt = { nonce: authorizationParams.get('nonce') }
 
     fetchMock.mockResolvedValue(
       Response.json({
@@ -344,7 +331,7 @@ describe('authentication plugin', () => {
     expect(response.headers.location).toBe('/login?returnUrl=%2Fprotected')
   })
 
-  test('binds the OIDC attempt to a short-lived HttpOnly browser cookie', async () => {
+  test('stores the OIDC attempt in a short-lived sealed HttpOnly state cookie', async () => {
     await createServer('entra')
     const flow = await startEntra()
     const setCookie = getCookies(flow.response).find((value) =>
@@ -357,29 +344,29 @@ describe('authentication plugin', () => {
     expect(setCookie).toContain('Secure')
     expect(setCookie).toContain('Path=/login/callback')
     expect(setCookie).toContain('Max-Age=600')
-    expect(flow.attempt).not.toHaveProperty('browserBinding')
-    expect(flow.attempt.browserBindingHash).toMatch(/^[a-f0-9]{64}$/)
+    expect(flow.cookie).not.toContain(flow.attempt.nonce)
   })
 
-  test('uses the __Host cookie prefix and Secure flag for deployed HTTPS', async () => {
+  test('uses the callback-scoped secure cookie for deployed HTTPS', async () => {
     await createServer('entra', {
       'session.cookie.secure': true
     })
     const flow = await startEntra()
     const cookieHeader = getCookies(flow.response).find((value) =>
-      value.startsWith('__Host-oidc-')
+      value.startsWith('entra-oidc=')
     )
 
-    expect(flow.cookie).toMatch(/^__Host-oidc-/)
     expect(cookieHeader).toContain('Secure')
     expect(cookieHeader).toContain('SameSite=None')
     expect(cookieHeader).toContain('HttpOnly')
-    expect(cookieHeader).toContain('Path=/')
+    expect(cookieHeader).toContain('Path=/login/callback')
   })
 
-  test('consumes the OIDC attempt, verifies its nonce, and stores only session claims', async () => {
+  test('validates the sealed OIDC state, verifies its nonce, and stores only session claims', async () => {
     await createServer('entra')
     const flow = await startEntra()
+    const authorizationParams = new URL(flow.response.headers.location)
+      .searchParams
 
     const login = await completeEntra(flow.state, flow.cookie)
     const cookie = cookieFrom(login)
@@ -390,10 +377,13 @@ describe('authentication plugin', () => {
 
     expect(login.statusCode).toBe(204)
     expect(getSigningKey).toHaveBeenCalledWith('fictional-key')
-    expect(Object.fromEntries(fetchMock.mock.calls[0][1].body)).toMatchObject({
-      code: 'fictional-code',
-      code_verifier: flow.attempt.codeVerifier
-    })
+    const tokenRequest = new URLSearchParams(fetchMock.mock.calls[0][1].body)
+    expect(tokenRequest.get('code')).toBe('fictional-code')
+    expect(
+      createHash('sha256')
+        .update(tokenRequest.get('code_verifier'))
+        .digest('base64url')
+    ).toBe(authorizationParams.get('code_challenge'))
     expect(response.statusCode).toBe(200)
     expect(response.result.credentials.subject).toBe('fictional-subject')
     expect(response.result.credentials.displayName).toBe('Fictional User')
@@ -424,7 +414,7 @@ describe('authentication plugin', () => {
     expect(clearedCookie).toContain('Path=/login/callback')
   })
 
-  test('rejects copied callbacks without the initiating browser cookie', async () => {
+  test('rejects copied callbacks without the initiating OIDC state cookie', async () => {
     await createServer('entra')
     const flow = await startEntra()
     const copiedCallback = await completeEntra(flow.state)
@@ -449,7 +439,7 @@ describe('authentication plugin', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  test('rejects a tampered browser cookie without consuming the attempt', async () => {
+  test('rejects a tampered OIDC state cookie', async () => {
     await createServer('entra')
     const flow = await startEntra()
     const [name, value] = flow.cookie.split('=')
@@ -465,7 +455,7 @@ describe('authentication plugin', () => {
   })
 
   test.each(['malformed', 'duplicate'])(
-    'rejects a %s browser-binding cookie',
+    'rejects a %s OIDC state cookie',
     async (variant) => {
       await createServer('entra')
       const flow = await startEntra()
@@ -482,49 +472,44 @@ describe('authentication plugin', () => {
     }
   )
 
-  test('supports multiple simultaneous attempts and clears only the callback cookie', async () => {
+  test('uses one state cookie and rejects a superseded login attempt', async () => {
     await createServer('entra')
     const first = await startEntra()
     const second = await startEntra()
-    const combinedCookies = `${first.cookie}; ${second.cookie}`
-    fetchMock.mockImplementation((_url, options) => {
-      const code = new URLSearchParams(options.body).get('code')
-      const attempt = code === 'first-code' ? first.attempt : second.attempt
+
+    const firstCallback = await completeEntra(first.state, second.cookie)
+    const secondCallback = await completeEntra(second.state, second.cookie)
+
+    expect(first.cookie.split('=')[0]).toBe(second.cookie.split('=')[0])
+    expect(firstCallback.statusCode).toBe(401)
+    expect(secondCallback.statusCode).toBe(204)
+    expect(
+      getCookies(secondCallback).find((value) =>
+        value.startsWith(`${second.cookie.split('=')[0]}=`)
+      )
+    ).toContain('Max-Age=0')
+  })
+
+  test('lets Entra reject a concurrent reuse of the authorization code', async () => {
+    await createServer('entra')
+    const flow = await startEntra()
+    let codeUsed = false
+    fetchMock.mockImplementation(() => {
+      if (codeUsed) {
+        return Promise.resolve(
+          Response.json({ error: 'invalid_grant' }, { status: 400 })
+        )
+      }
+      codeUsed = true
       return Promise.resolve(
         Response.json({
-          id_token: makeToken({ nonce: attempt.nonce }),
+          id_token: makeToken({ nonce: flow.attempt.nonce }),
           access_token: 'fictional-access-token',
           token_type: 'Bearer',
           expires_in: 300
         })
       )
     })
-
-    const firstCallback = await completeEntra(first.state, combinedCookies, {
-      code: 'first-code'
-    })
-    const secondCallback = await completeEntra(second.state, combinedCookies, {
-      code: 'second-code'
-    })
-
-    expect(first.cookie.split('=')[0]).not.toBe(second.cookie.split('=')[0])
-    expect(firstCallback.statusCode).toBe(204)
-    expect(secondCallback.statusCode).toBe(204)
-    expect(
-      getCookies(firstCallback).find((value) =>
-        value.startsWith(`${first.cookie.split('=')[0]}=`)
-      )
-    ).toContain('Max-Age=0')
-    expect(
-      getCookies(firstCallback).some((value) =>
-        value.startsWith(`${second.cookie.split('=')[0]}=`)
-      )
-    ).toBe(false)
-  })
-
-  test('only one concurrent callback can consume the OIDC attempt', async () => {
-    await createServer('entra')
-    const flow = await startEntra()
 
     const responses = await Promise.all([
       completeEntra(flow.state, flow.cookie),
@@ -534,25 +519,7 @@ describe('authentication plugin', () => {
     expect(responses.map((response) => response.statusCode).sort()).toEqual([
       204, 401
     ])
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-  })
-
-  test('fails closed when login-attempt storage is unavailable', async () => {
-    await createServer('entra')
-    const flow = await startEntra()
-    vi.spyOn(server.app.oidcAttemptStore, 'consumeAttempt').mockRejectedValue(
-      new Error('Redis unavailable')
-    )
-
-    const response = await completeEntra(flow.state, flow.cookie)
-
-    expect(response.statusCode).toBe(502)
-    expect(
-      getCookies(response).find((value) =>
-        value.startsWith(`${flow.cookie.split('=')[0]}=`)
-      )
-    ).toContain('Max-Age=0')
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   test.each([

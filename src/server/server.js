@@ -17,7 +17,6 @@ import { contentSecurityPolicy } from './plugins/content-security-policy.js'
 import { metrics } from '@defra/cdp-metrics'
 import { cookieConsent } from '#/server/plugins/cookie-consent.js'
 import { csrf } from '#/server/plugins/csrf.js'
-import { createAttemptStore } from './plugins/auth/attempt-store.js'
 import { developmentAssets } from './plugins/development-assets.js'
 
 async function registerDevelopmentAssets(server) {
@@ -81,11 +80,6 @@ export async function createServer() {
     })
 
     server.ext('onPostStop', () => cacheResources.close())
-
-    const attemptStore = createAttemptStore({
-      redisClient: cacheResources.redisClient
-    })
-    server.app.oidcAttemptStore = attemptStore
 
     await server.register([
       requestLogger,

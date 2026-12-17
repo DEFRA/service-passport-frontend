@@ -3,24 +3,20 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { config } from '#/config/config.js'
 import { createServer } from '#/server/server.js'
 
-const {
-  hapiServer,
-  hapiServerFactory,
-  createCacheEngineMock,
-  createAttemptStoreMock
-} = vi.hoisted(() => {
-  const hapiServer = {
-    app: {},
-    ext: vi.fn(),
-    register: vi.fn()
+const { hapiServer, hapiServerFactory, createCacheEngineMock } = vi.hoisted(
+  () => {
+    const hapiServer = {
+      app: {},
+      ext: vi.fn(),
+      register: vi.fn()
+    }
+    return {
+      hapiServer,
+      hapiServerFactory: vi.fn(() => hapiServer),
+      createCacheEngineMock: vi.fn()
+    }
   }
-  return {
-    hapiServer,
-    hapiServerFactory: vi.fn(() => hapiServer),
-    createCacheEngineMock: vi.fn(),
-    createAttemptStoreMock: vi.fn()
-  }
-})
+)
 
 vi.mock('@hapi/hapi', () => ({
   default: {
@@ -30,20 +26,14 @@ vi.mock('@hapi/hapi', () => ({
 vi.mock('#/server/common/helpers/session-cache/cache-engine.js', () => ({
   createCacheEngine: createCacheEngineMock
 }))
-vi.mock('#/server/plugins/auth/attempt-store.js', () => ({
-  createAttemptStore: createAttemptStoreMock
-}))
 
 describe('#createServer Redis lifecycle', () => {
-  let redisClient
   let cacheResources
 
   beforeEach(() => {
     config.set('session.cache.engine', 'redis')
-    redisClient = {}
     cacheResources = {
       engine: {},
-      redisClient,
       close: vi.fn()
     }
 
@@ -52,14 +42,12 @@ describe('#createServer Redis lifecycle', () => {
     hapiServer.register.mockReset().mockResolvedValue(undefined)
     hapiServerFactory.mockClear()
     createCacheEngineMock.mockReset().mockReturnValue(cacheResources)
-    createAttemptStoreMock.mockReset().mockReturnValue({})
   })
 
-  test('shares the cache client with the attempt store and closes it on post-stop', async () => {
+  test('uses the cache engine for Hapi sessions and closes it on post-stop', async () => {
     await createServer()
 
     expect(createCacheEngineMock).toHaveBeenCalledWith('redis')
-    expect(createAttemptStoreMock).toHaveBeenCalledWith({ redisClient })
     expect(hapiServer.register.mock.calls[1][0].plugin.name).toBe('auth')
     expect(hapiServer.register.mock.calls[2][0].plugin.name).toBe('router')
 
@@ -83,11 +71,9 @@ describe('#createServer Redis lifecycle', () => {
 
   test('preserves memory mode without creating a Redis client', async () => {
     config.set('session.cache.engine', 'memory')
-    cacheResources.redisClient = null
 
     await createServer()
 
     expect(createCacheEngineMock).toHaveBeenCalledWith('memory')
-    expect(createAttemptStoreMock).toHaveBeenCalledWith({ redisClient: null })
   })
 })

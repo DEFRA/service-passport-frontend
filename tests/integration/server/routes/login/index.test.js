@@ -108,32 +108,31 @@ describe('login routes', () => {
         path: '/test/yar-read',
         options: { auth: false },
         handler: (request) => request.yar.get('fictional-progress')
+      },
+      {
+        method: 'POST',
+        path: '/test/protected-post',
+        options: { auth: 'session' },
+        handler: () => 'Protected form was submitted'
       }
     ])
     await server.initialize()
     return server
   }
 
-  async function startEntraLogin(displayName, loginUrl = '/login') {
-    let attempt
-    const store = server.app.oidcAttemptStore
-    const storeAttempt = store.storeAttempt.bind(store)
-    const storeSpy = vi
-      .spyOn(store, 'storeAttempt')
-      .mockImplementation((state, value) => {
-        attempt = value
-        return storeAttempt(state, value)
-      })
-
-    const response = await server.inject(loginUrl)
-    storeSpy.mockRestore()
-
+  async function startEntraLogin(
+    displayName,
+    loginUrl = '/login',
+    headers = {}
+  ) {
+    const response = await server.inject({ url: loginUrl, headers })
     const authorizationUrl = new URL(response.headers.location)
     const state = authorizationUrl.searchParams.get('state')
+    const attempt = { nonce: authorizationUrl.searchParams.get('nonce') }
     const cookieName = getSetCookies(response)
       .map((cookie) => cookie.split('=')[0])
-      .find((name) => name.startsWith('oidc-'))
-    const bindingCookie = getCookie(response, cookieName)
+      .find((name) => name === 'entra-oidc')
+    const stateCookie = getCookie(response, cookieName)
 
     fetchMock.mockResolvedValue(
       Response.json({
@@ -144,7 +143,7 @@ describe('login routes', () => {
       })
     )
 
-    return { attempt, bindingCookie, cookieName, response, state }
+    return { attempt, stateCookie, cookieName, response, state }
   }
 
   async function injectCallback(state, cookie, extraPayload = {}) {
@@ -200,11 +199,6 @@ describe('login routes', () => {
   test('initiates Entra sign-in and creates the authenticated session once', async () => {
     await createRouteServer('entra')
     const flow = await startEntraLogin()
-    const store = server.app.oidcAttemptStore
-    const consumeAttempt = store.consumeAttempt.bind(store)
-    const consumeSpy = vi
-      .spyOn(store, 'consumeAttempt')
-      .mockImplementation((...args) => consumeAttempt(...args))
 
     expect(flow.response.statusCode).toBe(302)
     const authorizationParams = new URL(flow.response.headers.location)
@@ -212,15 +206,15 @@ describe('login routes', () => {
     expect(authorizationParams.get('response_type')).toBe('code')
     expect(authorizationParams.get('response_mode')).toBe('form_post')
     expect(authorizationParams.get('code_challenge_method')).toBe('S256')
-    const bindingCookie = getSetCookies(flow.response).find((cookie) =>
+    const stateCookie = getSetCookies(flow.response).find((cookie) =>
       cookie.startsWith(`${flow.cookieName}=`)
     )
-    expect(bindingCookie).toContain('SameSite=None')
-    expect(bindingCookie).toContain('Secure')
-    expect(bindingCookie).toContain('HttpOnly')
-    expect(bindingCookie).toContain('Max-Age=600')
+    expect(stateCookie).toContain('SameSite=None')
+    expect(stateCookie).toContain('Secure')
+    expect(stateCookie).toContain('HttpOnly')
+    expect(stateCookie).toContain('Max-Age=600')
 
-    const response = await injectCallback(flow.state, flow.bindingCookie, {
+    const response = await injectCallback(flow.state, flow.stateCookie, {
       code: 'fictional-code'
     })
     const authCookie = getCookie(response, 'auth-session')
@@ -236,7 +230,6 @@ describe('login routes', () => {
 
     expect(response.statusCode).toBe(302)
     expect(response.headers.location).toBe('/')
-    expect(consumeSpy).toHaveBeenCalledTimes(1)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(protectedResponse.statusCode).toBe(200)
     expect(protectedResponse.result).toMatchObject({
@@ -275,7 +268,7 @@ describe('login routes', () => {
       undefined,
       unauthenticated.headers.location
     )
-    const response = await injectCallback(flow.state, flow.bindingCookie, {
+    const response = await injectCallback(flow.state, flow.stateCookie, {
       code: 'fictional-code'
     })
 
@@ -300,7 +293,7 @@ describe('login routes', () => {
         undefined,
         `/login?returnUrl=${encodeURIComponent(returnUrl)}`
       )
-      const response = await injectCallback(flow.state, flow.bindingCookie, {
+      const response = await injectCallback(flow.state, flow.stateCookie, {
         code: 'fictional-code'
       })
 
@@ -313,7 +306,7 @@ describe('login routes', () => {
     await createRouteServer('entra')
     const displayName = '<img src=x onerror=fictional()> & "'
     const flow = await startEntraLogin(displayName)
-    const response = await injectCallback(flow.state, flow.bindingCookie, {
+    const response = await injectCallback(flow.state, flow.stateCookie, {
       code: 'fictional-code'
     })
     const authCookie = getCookie(response, 'auth-session')
@@ -331,39 +324,54 @@ describe('login routes', () => {
     expect(page.payload).not.toContain(displayName)
   })
 
-  test('rejects callback replay and copied callbacks without exchanging another code', async () => {
+  test('rejects copied callbacks and relies on Entra to reject replayed authorization codes', async () => {
     await createRouteServer('entra')
     const flow = await startEntraLogin()
+    let codeUsed = false
+    fetchMock.mockImplementation(() => {
+      if (codeUsed) {
+        return Promise.resolve(
+          Response.json({ error: 'invalid_grant' }, { status: 400 })
+        )
+      }
+      codeUsed = true
+      return Promise.resolve(
+        Response.json({
+          id_token: makeToken(flow.attempt.nonce),
+          access_token: 'fictional-access-token',
+          token_type: 'Bearer',
+          expires_in: 300
+        })
+      )
+    })
 
     const copied = await injectCallback(flow.state, undefined, {
       code: 'fictional-code'
     })
-    const successful = await injectCallback(flow.state, flow.bindingCookie, {
+    const successful = await injectCallback(flow.state, flow.stateCookie, {
       code: 'fictional-code'
     })
-    const replay = await injectCallback(flow.state, flow.bindingCookie, {
+    const replay = await injectCallback(flow.state, flow.stateCookie, {
       code: 'fictional-code'
     })
 
     expect(copied.statusCode).toBe(401)
     expect(successful.statusCode).toBe(302)
     expect(replay.statusCode).toBe(401)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  test('fails closed when Redis cannot consume an attempt', async () => {
+  test('rejects a tampered sealed OIDC state cookie', async () => {
     await createRouteServer('entra')
     const flow = await startEntraLogin()
-    vi.spyOn(server.app.oidcAttemptStore, 'consumeAttempt').mockRejectedValue(
-      new Error('fictional Redis failure')
-    )
+    const [name, value] = flow.stateCookie.split('=')
+    const tamperedCookie = `${name}=${value[0] === 'A' ? 'B' : 'A'}${value.slice(1)}`
 
-    const response = await injectCallback(flow.state, flow.bindingCookie, {
+    const response = await injectCallback(flow.state, tamperedCookie, {
       code: 'fictional-code'
     })
 
-    expect(response.statusCode).toBe(502)
-    expect(response.payload).not.toContain('fictional Redis failure')
+    expect(response.statusCode).toBe(401)
     expect(fetchMock).not.toHaveBeenCalled()
     expect(
       getSetCookies(response).find((cookie) =>
@@ -399,11 +407,7 @@ describe('login routes', () => {
     await createRouteServer('entra')
     const flow = await startEntraLogin()
 
-    const response = await injectCallback(
-      flow.state,
-      flow.bindingCookie,
-      payload
-    )
+    const response = await injectCallback(flow.state, flow.stateCookie, payload)
 
     expect(response.statusCode).toBe(400)
     expect(getCookie(response, 'auth-session')).toBeUndefined()
@@ -426,7 +430,7 @@ describe('login routes', () => {
         url: '/login/callback',
         headers: {
           'content-type': 'application/x-www-form-urlencoded',
-          cookie: flow.bindingCookie
+          cookie: flow.stateCookie
         },
         payload: payload.toString()
       })
@@ -440,7 +444,6 @@ describe('login routes', () => {
   test('does not use callback query parameters as a substitute for the form payload', async () => {
     await createRouteServer('entra')
     const flow = await startEntraLogin()
-    const consumeSpy = vi.spyOn(server.app.oidcAttemptStore, 'consumeAttempt')
     const query = new URLSearchParams({
       state: flow.state,
       code: 'fictional-code'
@@ -451,13 +454,12 @@ describe('login routes', () => {
       url: `/login/callback?${query}`,
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
-        cookie: flow.bindingCookie
+        cookie: flow.stateCookie
       },
       payload: ''
     })
 
     expect(response.statusCode).toBe(400)
-    expect(consumeSpy).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -468,7 +470,7 @@ describe('login routes', () => {
     const response = await server.inject({
       method: 'POST',
       url: '/login/callback',
-      headers: { cookie: flow.bindingCookie },
+      headers: { cookie: flow.stateCookie },
       payload: { state: flow.state, code: 'fictional-code' }
     })
 
@@ -476,22 +478,16 @@ describe('login routes', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  test('consumes and clears a failed malformed callback through authSessions once', async () => {
+  test('clears the OIDC state cookie after a malformed callback', async () => {
     await createRouteServer('entra')
     const flow = await startEntraLogin()
-    const store = server.app.oidcAttemptStore
-    const consumeAttempt = store.consumeAttempt.bind(store)
-    const consumeSpy = vi
-      .spyOn(store, 'consumeAttempt')
-      .mockImplementation((...args) => consumeAttempt(...args))
 
-    const response = await injectCallback(flow.state, flow.bindingCookie, {
+    const response = await injectCallback(flow.state, flow.stateCookie, {
       code: 'fictional-code',
       unexpected: 'fictional-extra-payload'
     })
 
     expect(response.statusCode).toBe(400)
-    expect(consumeSpy).toHaveBeenCalledTimes(1)
     expect(fetchMock).not.toHaveBeenCalled()
     expect(response.payload).not.toContain('fictional-extra-payload')
     expect(
@@ -499,23 +495,13 @@ describe('login routes', () => {
         cookie.startsWith(`${flow.cookieName}=`)
       )
     ).toContain('Max-Age=0')
-    const replay = await injectCallback(flow.state, flow.bindingCookie, {
-      code: 'fictional-code'
-    })
-    expect(replay.statusCode).toBe(401)
-    expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  test('handles an Entra error response generically and consumes the attempt once', async () => {
+  test('handles an Entra error response generically and clears the state cookie', async () => {
     await createRouteServer('entra')
     const flow = await startEntraLogin()
-    const store = server.app.oidcAttemptStore
-    const consumeAttempt = store.consumeAttempt.bind(store)
-    const consumeSpy = vi
-      .spyOn(store, 'consumeAttempt')
-      .mockImplementation((...args) => consumeAttempt(...args))
 
-    const response = await injectCallback(flow.state, flow.bindingCookie, {
+    const response = await injectCallback(flow.state, flow.stateCookie, {
       error: 'access_denied',
       error_description: 'fictional-provider-error-details'
     })
@@ -523,7 +509,6 @@ describe('login routes', () => {
     expect(response.statusCode).toBe(401)
     expect(response.payload).not.toContain('access_denied')
     expect(response.payload).not.toContain('fictional-provider-error-details')
-    expect(consumeSpy).toHaveBeenCalledTimes(1)
     expect(fetchMock).not.toHaveBeenCalled()
     expect(
       getSetCookies(response).find((cookie) =>
@@ -535,7 +520,6 @@ describe('login routes', () => {
   test('rejects GET callbacks without consuming the login attempt', async () => {
     await createRouteServer('entra')
     const flow = await startEntraLogin()
-    const consumeSpy = vi.spyOn(server.app.oidcAttemptStore, 'consumeAttempt')
     const query = new URLSearchParams({
       state: flow.state,
       code: 'fictional-code'
@@ -544,11 +528,10 @@ describe('login routes', () => {
     const response = await server.inject({
       method: 'GET',
       url: `/login/callback?${query}`,
-      headers: { cookie: flow.bindingCookie }
+      headers: { cookie: flow.stateCookie }
     })
 
     expect(response.statusCode).toBe(404)
-    expect(consumeSpy).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -560,7 +543,7 @@ describe('login routes', () => {
     const head = await server.inject({ method: 'HEAD', url: '/dashboard' })
     const post = await server.inject({
       method: 'POST',
-      url: '/start-again'
+      url: '/test/protected-post'
     })
 
     expect(journey.statusCode).toBe(302)
@@ -570,6 +553,7 @@ describe('login routes', () => {
     expect(head.statusCode).toBe(302)
     expect(head.headers.location).toBe('/login?returnUrl=%2Fdashboard')
     expect(post.statusCode).toBe(401)
+    expect(post.payload).not.toContain('Protected form was submitted')
   })
 
   test('keeps health, cookie policy and production static routes public', async () => {
@@ -678,7 +662,7 @@ describe('login routes', () => {
     expect(unsafeLogin.headers.location).toBe('/')
   })
 
-  test('logout requires POST and CSRF, clears auth only, and preserves Yar data', async () => {
+  test('logout requires POST and CSRF, clears auth and journey data', async () => {
     await createRouteServer('local')
     const journey = await server.inject('/test/yar-set')
     const journeyCookie = getCookie(journey, 'session')
@@ -725,27 +709,29 @@ describe('login routes', () => {
     expect(
       getSetCookies(logout).find((cookie) => cookie.startsWith('auth-session='))
     ).toContain('Max-Age=0')
+    const clearedJourneyCookie = getCookie(logout, 'session')
+    expect(clearedJourneyCookie).not.toBe(journeyCookie)
 
     const protectedResponse = await server.inject({
       url: '/test/protected',
-      headers: { cookie: journeyCookie }
+      headers: { cookie: clearedJourneyCookie }
     })
     const journeyAfterLogout = await server.inject({
       url: '/test/yar-read',
-      headers: { cookie: journeyCookie }
+      headers: { cookie: clearedJourneyCookie }
     })
 
     expect(protectedResponse.statusCode).toBe(302)
     expect(protectedResponse.headers.location).toBe(
       '/login?returnUrl=%2Ftest%2Fprotected'
     )
-    expect(journeyAfterLogout.result).toBe('journey-progress-retained')
+    expect(journeyAfterLogout.result).toBeNull()
   })
 
   test('Entra logout requires an explicit choice before signing in again', async () => {
     await createRouteServer('entra')
     const flow = await startEntraLogin()
-    const callback = await injectCallback(flow.state, flow.bindingCookie, {
+    const callback = await injectCallback(flow.state, flow.stateCookie, {
       code: 'fictional-code'
     })
     const authCookie = getCookie(callback, 'auth-session')
@@ -773,7 +759,6 @@ describe('login routes', () => {
     expect(
       getSetCookies(logout).find((cookie) => cookie.startsWith('auth-session='))
     ).toContain('Max-Age=0')
-
     const signedOutPage = await server.inject({
       url: logout.headers.location,
       headers: { cookie: signedOutCookie }

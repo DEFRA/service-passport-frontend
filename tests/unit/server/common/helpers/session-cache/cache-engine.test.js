@@ -40,12 +40,12 @@ describe('#createCacheEngine', () => {
     vi.clearAllMocks()
   })
 
-  test('shares one Redis client with Catbox and returns it for application use', () => {
+  test('shares one Redis client with Catbox without exposing it to the application', () => {
     const cacheResources = createCacheEngine('redis')
 
     expect(buildRedisClient).toHaveBeenCalledOnce()
     expect(CatboxRedis).toHaveBeenCalledWith({ client: redisClient })
-    expect(cacheResources.redisClient).toBe(redisClient)
+    expect(cacheResources).not.toHaveProperty('redisClient')
     expect(cacheResources.engine).toBeInstanceOf(CatboxRedis)
     expect(mockLoggerInfo).toHaveBeenCalledWith('Using Redis session cache')
   })
@@ -72,7 +72,7 @@ describe('#createCacheEngine', () => {
     const cacheResources = createCacheEngine('memory')
 
     expect(CatboxMemory).toHaveBeenCalledOnce()
-    expect(cacheResources.redisClient).toBeNull()
+    expect(cacheResources).not.toHaveProperty('redisClient')
     expect(buildRedisClient).not.toHaveBeenCalled()
 
     await cacheResources.close()

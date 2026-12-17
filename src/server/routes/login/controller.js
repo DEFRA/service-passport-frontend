@@ -3,6 +3,7 @@ import Joi from 'joi'
 
 import { config } from '#/config/config.js'
 import { isSafeRedirect } from '#/server/common/helpers/is-safe-redirect.js'
+import { OIDC_STATE_COOKIE } from '#/server/plugins/auth.js'
 
 const authenticationFailed = 'Authentication failed'
 const authenticationUnavailable = 'Authentication service unavailable'
@@ -68,14 +69,17 @@ function getAuthSessions(server) {
 
 async function callbackValidationFailure(request, h) {
   const callbackState = getSingleValidState(request.payload)
-  if (callbackState) {
-    const authSessions = getAuthSessions(request.server)
-    try {
-      await authSessions.createEntra(request, { state: callbackState }, h)
-    } catch (error) {
-      if (!error?.isBoom || error.output.statusCode !== 401) {
-        throw error
-      }
+  if (!callbackState) {
+    h.unstate(OIDC_STATE_COOKIE)
+    throw Boom.badRequest(authenticationFailed)
+  }
+
+  const authSessions = getAuthSessions(request.server)
+  try {
+    await authSessions.createEntra(request, { state: callbackState }, h)
+  } catch (error) {
+    if (!error?.isBoom || error.output.statusCode !== 401) {
+      throw error
     }
   }
 
@@ -165,6 +169,7 @@ export const loginCallbackController = {
 export const logoutController = {
   async handler(request, h) {
     await getAuthSessions(request.server).clear(request)
+    await request.yar.reset()
     if (config.get('auth.provider') === 'entra') {
       h.state(signedOutCookie, '1')
       return h.redirect('/signed-out')

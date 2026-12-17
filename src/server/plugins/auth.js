@@ -1,7 +1,8 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 
 import Boom from '@hapi/boom'
 import Cookie from '@hapi/cookie'
+import Iron from '@hapi/iron'
 
 import { config } from '#/config/config.js'
 import {
@@ -16,30 +17,39 @@ const authenticationUnavailable = 'Authentication service unavailable'
 const callbackPath = '/login/callback'
 const attemptTtlMs = 10 * 60 * 1000
 const randomValuePattern = /^[A-Za-z0-9_-]{43}$/
+const sessionIdPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const OIDC_STATE_COOKIE = 'entra-oidc'
 
-function isValidState(state) {
-  return typeof state === 'string' && randomValuePattern.test(state)
-}
-
-function getBrowserBindingCookieName(state) {
-  const prefix = config.get('session.cookie.secure') ? '__Host-oidc-' : 'oidc-'
-  const stateHash = createHash('sha256').update(state).digest('hex')
-  return `${prefix}${stateHash}`
-}
-
-function getBrowserBindingCookieOptions() {
-  const isSecure = config.get('session.cookie.secure')
+function getOidcStateCookieOptions() {
   return {
-    path: isSecure ? '/' : callbackPath,
+    encoding: 'iron',
+    password: config.get('session.cookie.password'),
+    iron: { ...Iron.defaults, ttl: attemptTtlMs, timestampSkewSec: 0 },
+    path: callbackPath,
     ttl: attemptTtlMs,
     isSecure: true,
     isHttpOnly: true,
-    isSameSite: 'None'
+    isSameSite: 'None',
+    clearInvalid: true,
+    ignoreErrors: true
   }
 }
 
-function hashBrowserBinding(browserBinding) {
-  return createHash('sha256').update(browserBinding).digest('hex')
+function isValidOidcAttempt(attempt, state) {
+  return (
+    attempt &&
+    typeof attempt === 'object' &&
+    !Array.isArray(attempt) &&
+    attempt.state === state &&
+    typeof attempt.nonce === 'string' &&
+    randomValuePattern.test(attempt.nonce) &&
+    typeof attempt.codeVerifier === 'string' &&
+    /^[A-Za-z0-9._~-]{43,128}$/.test(attempt.codeVerifier) &&
+    typeof attempt.returnUrl === 'string' &&
+    attempt.returnUrl.length <= 2000 &&
+    isSafeRedirect(attempt.returnUrl)
+  )
 }
 
 function isLocalAuthAllowed() {
@@ -103,9 +113,7 @@ const auth = {
         async validate(_request, session) {
           if (
             typeof session.sessionId !== 'string' ||
-            !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-              session.sessionId
-            )
+            !sessionIdPattern.test(session.sessionId)
           ) {
             return { isValid: false }
           }
@@ -153,75 +161,35 @@ const auth = {
             throw Boom.badGateway(authenticationUnavailable)
           }
 
-          const attemptStore = server.app.oidcAttemptStore
-          if (
-            !attemptStore ||
-            typeof attemptStore.storeAttempt !== 'function'
-          ) {
-            throw Boom.badGateway(authenticationUnavailable)
-          }
-
           const authorization = buildAuthorizationRequest()
-          const browserBinding = randomBytes(32).toString('base64url')
-          try {
-            const stored = await attemptStore.storeAttempt(
-              authorization.state,
-              {
-                nonce: authorization.nonce,
-                codeVerifier: authorization.codeVerifier,
-                browserBindingHash: hashBrowserBinding(browserBinding),
-                returnUrl: isSafeRedirect(returnUrl) ? returnUrl : '/'
-              }
-            )
-            if (!stored) {
-              throw new Error('OIDC state collision')
-            }
-          } catch {
-            throw Boom.badGateway(authenticationUnavailable)
-          }
-
-          const cookieName = getBrowserBindingCookieName(authorization.state)
-          h.state(cookieName, browserBinding, getBrowserBindingCookieOptions())
+          h.state(
+            OIDC_STATE_COOKIE,
+            {
+              state: authorization.state,
+              nonce: authorization.nonce,
+              codeVerifier: authorization.codeVerifier,
+              returnUrl: isSafeRedirect(returnUrl) ? returnUrl : '/'
+            },
+            getOidcStateCookieOptions()
+          )
           return h.redirect(authorization.url)
         },
         async createEntra(request, { code, state } = {}, h) {
-          const cookieName = isValidState(state)
-            ? getBrowserBindingCookieName(state)
-            : null
-
           if (!h || typeof h.unstate !== 'function') {
             throw Boom.badGateway(authenticationUnavailable)
           }
 
           try {
-            if (provider !== 'entra' || !cookieName) {
-              throw Boom.unauthorized(authenticationFailed)
-            }
-
-            const browserBinding = request.state?.[cookieName]
             if (
-              typeof browserBinding !== 'string' ||
-              !randomValuePattern.test(browserBinding)
+              provider !== 'entra' ||
+              typeof state !== 'string' ||
+              !randomValuePattern.test(state)
             ) {
               throw Boom.unauthorized(authenticationFailed)
             }
 
-            const attemptStore = server.app.oidcAttemptStore
-            if (
-              !attemptStore ||
-              typeof attemptStore.consumeAttempt !== 'function'
-            ) {
-              throw Boom.badGateway(authenticationUnavailable)
-            }
-
-            let attempt
-            try {
-              attempt = await attemptStore.consumeAttempt(state, browserBinding)
-            } catch {
-              throw Boom.badGateway(authenticationUnavailable)
-            }
-
-            if (!attempt) {
+            const attempt = request.state?.[OIDC_STATE_COOKIE]
+            if (!isValidOidcAttempt(attempt, state)) {
               throw Boom.unauthorized(authenticationFailed)
             }
 
@@ -257,9 +225,7 @@ const auth = {
 
             return isSafeRedirect(attempt.returnUrl) ? attempt.returnUrl : '/'
           } finally {
-            if (cookieName) {
-              h.unstate(cookieName, getBrowserBindingCookieOptions())
-            }
+            h.unstate(OIDC_STATE_COOKIE, getOidcStateCookieOptions())
           }
         },
         async createLocal(request, subject) {
@@ -284,8 +250,12 @@ const auth = {
           request.cookieAuth.clear()
         }
       })
+
+      if (provider === 'entra') {
+        server.state(OIDC_STATE_COOKIE, getOidcStateCookieOptions())
+      }
     }
   }
 }
 
-export { auth }
+export { auth, OIDC_STATE_COOKIE }
