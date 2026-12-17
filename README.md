@@ -10,7 +10,12 @@ Core delivery platform Node.js Frontend Template.
 
 Service Passport is a prototype for research. It plans the approvals a Defra service needs before it goes live and links to each decision. Every service, date and decision in it is example data.
 
-Like a GOV.UK Prototype Kit prototype, it asks for a shared password when `PASSPORT_PASSWORD` is set. Copy `.env.example` to `.env` to set it locally. The real service would use your Defra account. Prototype controls on the passport and step pages stand in for time passing and for the teams that decide.
+Local development defaults to a fixed fictional user. Deployed sign-in uses
+Service Passport's custom OIDC flow with Entra ID. Client-secret authentication
+is the default, with federated client authentication also supported. Copy
+`.env.example` to `.env` to select local authentication or configure Entra.
+Prototype controls on the passport and step pages stand in for time passing and
+for the teams that decide.
 
 ### Dashboard example
 
@@ -19,7 +24,7 @@ the passport set-up session. It defaults to the senior leader view. Use
 `?view=delivery&journey=plants` for the delivery view; journey identifiers are
 `live-animals`, `plants` and `fish-import-service`. The switches work without
 JavaScript. `/dashboard/route` lists the example route and keeps the selected view
-and journey in its back link. Password sign-in preserves the view and journey
+and journey in its back link. Authenticated sign-in preserves the view and journey
 from a dashboard link. The existing `/calendar` remains available but is
 not linked from the main navigation.
 
@@ -42,6 +47,7 @@ The architect question about the In progress status is shown on both views.
   - [Setup](#setup)
   - [Development](#development)
   - [Production](#production)
+  - [Production authentication security](#production-authentication-security)
   - [Npm scripts](#npm-scripts)
   - [Update dependencies](#update-dependencies)
   - [Formatting](#formatting)
@@ -133,6 +139,47 @@ To mimic the application running in `production` mode locally run:
 npm start
 ```
 
+### Production authentication security
+
+Production requires an explicitly configured `SESSION_COOKIE_PASSWORD` of at
+least 32 characters. Do not use the development default. Production session
+cookies must be secure; do not set `SESSION_COOKIE_SECURE` to `false`.
+
+When Entra authentication is enabled, configure `ENTRA_TENANT_ID`,
+`ENTRA_CLIENT_ID`, `ENTRA_AUTHORITY_HOST` and
+`ENTRA_REDIRECT_HOST`. The authority and redirect settings must be absolute
+HTTP(S) URLs without embedded credentials; both must use HTTPS in production.
+HTTP localhost URLs are not a production exception. Local fake-user
+authentication does not require Entra settings.
+
+Entra returns authorization responses by form POST to `/login/callback`; GET
+callbacks are not supported. Register the exact callback URI as a Web redirect
+URI in Entra and ensure ingress permits form POSTs without logging callback
+bodies. Each login attempt's state, nonce, PKCE verifier and return URL are held
+in a short-lived, sealed Hapi state cookie using `SameSite=None; Secure;
+HttpOnly`. Starting another sign-in in the same browser replaces the pending
+attempt. Real Entra sign-in therefore requires a browser-compatible HTTPS
+setup, including during local testing. Only this callback is exempt from Crumb;
+local fictional-user sign-in and logout retain CSRF protection.
+
+Signing out of Service Passport clears its authentication and journey session
+data. It does not sign the user out of Entra. In the same browser, signing in
+again requires an explicit choice; an existing Entra session may then sign the
+user in without another prompt. Expired sessions are not renewed automatically.
+Protected form submissions return an error rather than replaying the submitted
+action after sign-in.
+
+`ENTRA_CLIENT_AUTH` defaults to `secret`, which requires `ENTRA_CLIENT_SECRET`.
+The alternative, `federated`, uses AWS STS and the settings
+`ENTRA_FEDERATED_AUDIENCE` (default `service_passport_frontend`),
+`ENTRA_FEDERATED_DURATION_SECONDS` (default 300), and
+`ENTRA_FEDERATED_EARLY_REFRESH_MS` (default 60000). The configured audience,
+STS issuer and task-role identity must match the Entra federated credential,
+and the task role must be permitted to call STS `GetWebIdentityToken`.
+The federated client-credentials helper is connected to the OIDC login flow.
+Client-secret authentication remains the default; select `federated` to use the
+AWS STS-backed authentication method.
+
 ### Npm scripts
 
 All available Npm scripts can be seen in [package.json](./package.json)
@@ -206,6 +253,11 @@ A local environment with:
 - MongoDB
 - This service.
 - A commented out backend example.
+
+Compose builds the frontend from the Dockerfile's development stage and runs it
+in development mode. Local fake-user authentication is enabled by default and
+does not require Entra credentials. The frontend is available at
+`http://localhost:3000`; Compose does not publish the Node.js inspector port.
 
 ```bash
 docker compose up --build -d

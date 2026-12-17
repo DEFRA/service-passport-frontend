@@ -1,19 +1,42 @@
-// Open-redirect prevention utility.
-//
-// When the cookie banner form submits, it includes a returnUrl so the
-// server can redirect the user back to the page they were on. An attacker
-// could try to inject an external URL (e.g. https://evil.com or //evil.com)
-// to redirect users off-site after accepting cookies.
-//
-// This function ensures the URL:
-// - Is a string
-// - Starts with "/" (relative to the current origin)
-// - Does NOT start with "//" (protocol-relative URL, which would navigate
-//   to an external domain)
+const localOrigin = 'https://service-passport.invalid'
+const authenticationPath = /^\/(?:login(?:\/|$)|logout(?:\/|$))/i
+
+function hasControlCharacters(value) {
+  return [...value].some((character) => {
+    const code = character.charCodeAt(0)
+    return code <= 31 || code === 127
+  })
+}
 
 export function isSafeRedirect(url) {
-  if (!url || typeof url !== 'string') {
+  if (
+    typeof url !== 'string' ||
+    url.length === 0 ||
+    url.length > 2000 ||
+    !url.startsWith('/') ||
+    url.startsWith('//') ||
+    url.includes('\\') ||
+    hasControlCharacters(url)
+  ) {
     return false
   }
-  return url.startsWith('/') && !url.startsWith('//')
+
+  try {
+    const decodedUrl = decodeURIComponent(url)
+    if (hasControlCharacters(decodedUrl) || /\s/u.test(url)) {
+      return false
+    }
+
+    const destination = new URL(url, localOrigin)
+    const pathname = decodeURIComponent(destination.pathname)
+
+    return (
+      destination.origin === localOrigin &&
+      !pathname.startsWith('//') &&
+      !pathname.includes('\\') &&
+      !authenticationPath.test(pathname)
+    )
+  } catch {
+    return false
+  }
 }

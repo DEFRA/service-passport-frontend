@@ -4,6 +4,7 @@ const problem = {
   title: 'Sorry, there is a problem with the service',
   message: 'Try again later.'
 }
+const authenticationCallbackPath = '/login/callback'
 
 /** Titles and text from the GOV.UK error page patterns. */
 function errorPage(statusCode) {
@@ -38,7 +39,19 @@ export function catchAll(request, h) {
   const page = errorPage(statusCode)
 
   if (statusCode >= statusCodes.internalServerError) {
-    request.logger.error(response?.stack)
+    if (request.path === authenticationCallbackPath) {
+      const traceId = request.getTraceId?.()
+      request.server.logger.error(
+        {
+          category: 'authentication_callback_failure',
+          statusCode,
+          ...(traceId ? { trace: { id: traceId } } : {})
+        },
+        'Authentication callback failed'
+      )
+    } else {
+      request.logger.error(response?.stack)
+    }
   }
 
   return h

@@ -25,6 +25,51 @@
   display: contents;
 }
 
+.defra-header__account {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 16rem;
+  min-width: 0;
+  font-family: Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.defra-header__account-name {
+  max-width: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.defra-header__sign-out-form {
+  margin: 0;
+}
+
+.defra-header__sign-out {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: $defra-green;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.defra-header__sign-out:hover {
+  color: $defra-green-hover;
+  text-decoration-thickness: 2px;
+}
+
+.defra-header__sign-out:focus {
+  outline: 3px solid $app-yellow;
+  outline-offset: 2px;
+  background-color: $app-yellow;
+  color: $defra-black;
+}
+
 .defra-header__logo {
   width: auto;
   height: 60px;
@@ -167,7 +212,19 @@
 
 @media (max-width: $defra-mobile-max-width) {
   .defra-header__inner {
+    grid-template-columns: auto minmax(0, 1fr);
     gap: 12px;
+  }
+
+  .defra-header__account {
+    grid-column: 1 / -1;
+    align-items: flex-start;
+    max-width: none;
+    font-size: 12px;
+  }
+
+  .defra-header__account-name {
+    text-align: left;
   }
 
   .defra-header__logo {
@@ -178,9 +235,11 @@
   .defra-header__service-name:link,
   .defra-header__service-name:visited,
   .defra-header__service-name:hover {
+    min-width: 0;
     font-size: 18px;
     // 18px bold is not large text, so the lighter green fails here.
     color: $defra-green;
+    overflow-wrap: anywhere;
   }
 
   // The toggle only shows once the script has run. Without it the links

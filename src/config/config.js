@@ -8,6 +8,8 @@ const dirname = path.dirname(fileURLToPath(import.meta.url))
 
 const fourHoursMs = 14400000
 const oneWeekMs = 604800000
+const developmentSessionCookiePassword =
+  'the-password-must-be-at-least-32-characters-long'
 
 const isProduction = process.env.NODE_ENV === 'production'
 const isTest = process.env.NODE_ENV === 'test'
@@ -144,7 +146,7 @@ export const config = convict({
       password: {
         doc: 'session cookie password',
         format: String,
-        default: 'the-password-must-be-at-least-32-characters-long',
+        default: developmentSessionCookiePassword,
         env: 'SESSION_COOKIE_PASSWORD',
         sensitive: true
       },
@@ -251,13 +253,71 @@ export const config = convict({
       }
     }
   },
-  passport: {
-    password: {
-      doc: 'Shared password for the prototype. Required in production.',
-      format: String,
-      default: '',
-      env: 'PASSPORT_PASSWORD',
-      sensitive: true
+  auth: {
+    provider: {
+      doc: 'Authentication provider',
+      format: isProduction ? ['entra'] : ['entra', 'local'],
+      default: isProduction ? 'entra' : 'local',
+      env: 'AUTH_PROVIDER'
+    },
+    entra: {
+      tenantId: {
+        doc: 'Entra tenant ID',
+        format: String,
+        default: '',
+        env: 'ENTRA_TENANT_ID'
+      },
+      clientId: {
+        doc: 'Entra client ID',
+        format: String,
+        default: '',
+        env: 'ENTRA_CLIENT_ID'
+      },
+      clientAuth: {
+        doc: 'Entra client authentication method',
+        format: ['secret', 'federated'],
+        default: 'secret',
+        env: 'ENTRA_CLIENT_AUTH'
+      },
+      clientSecret: {
+        doc: 'Entra client secret',
+        format: String,
+        default: '',
+        env: 'ENTRA_CLIENT_SECRET',
+        sensitive: true
+      },
+      federated: {
+        audience: {
+          doc: 'Audience for the AWS STS web identity token',
+          format: String,
+          default: 'service_passport_frontend',
+          env: 'ENTRA_FEDERATED_AUDIENCE'
+        },
+        durationSeconds: {
+          doc: 'AWS STS web identity token lifetime in seconds (60-3600)',
+          format: 'int',
+          default: 300,
+          env: 'ENTRA_FEDERATED_DURATION_SECONDS'
+        },
+        earlyRefreshMs: {
+          doc: 'Refresh the AWS STS token this many milliseconds before expiry',
+          format: 'int',
+          default: 60000,
+          env: 'ENTRA_FEDERATED_EARLY_REFRESH_MS'
+        }
+      },
+      redirectHost: {
+        doc: 'Entra redirect host',
+        format: String,
+        default: '',
+        env: 'ENTRA_REDIRECT_HOST'
+      },
+      authorityHost: {
+        doc: 'Entra authority host',
+        format: String,
+        default: 'https://login.microsoftonline.com',
+        env: 'ENTRA_AUTHORITY_HOST'
+      }
     }
   },
   googleAnalytics: {
@@ -271,3 +331,87 @@ export const config = convict({
 })
 
 config.validate({ allowed: 'strict' })
+
+if (isProduction) {
+  const sessionCookiePassword = config.get('session.cookie.password')
+
+  if (!process.env.SESSION_COOKIE_PASSWORD) {
+    throw new Error('SESSION_COOKIE_PASSWORD must be set in production')
+  }
+  if (sessionCookiePassword.length < 32) {
+    throw new Error('SESSION_COOKIE_PASSWORD must be at least 32 characters')
+  }
+  if (sessionCookiePassword === developmentSessionCookiePassword) {
+    throw new Error(
+      'SESSION_COOKIE_PASSWORD must not use the development default in production'
+    )
+  }
+  if (!config.get('session.cookie.secure')) {
+    throw new Error('SESSION_COOKIE_SECURE must be enabled in production')
+  }
+}
+
+if (config.get('auth.provider') === 'entra') {
+  const requiredSettings = [
+    ['auth.entra.tenantId', 'ENTRA_TENANT_ID'],
+    ['auth.entra.clientId', 'ENTRA_CLIENT_ID'],
+    ...(config.get('auth.entra.clientAuth') === 'secret'
+      ? [['auth.entra.clientSecret', 'ENTRA_CLIENT_SECRET']]
+      : []),
+    ['auth.entra.redirectHost', 'ENTRA_REDIRECT_HOST'],
+    ['auth.entra.authorityHost', 'ENTRA_AUTHORITY_HOST']
+  ]
+
+  for (const [key, env] of requiredSettings) {
+    if (!config.get(key).trim()) {
+      throw new Error(`${env} must be set when Entra authentication is enabled`)
+    }
+  }
+
+  if (config.get('auth.entra.clientAuth') === 'federated') {
+    const { audience, durationSeconds, earlyRefreshMs } = config.get(
+      'auth.entra.federated'
+    )
+    if (!audience.trim() || audience.length > 1000) {
+      throw new Error('ENTRA_FEDERATED_AUDIENCE must contain 1-1000 characters')
+    }
+    if (durationSeconds < 60 || durationSeconds > 3600) {
+      throw new Error(
+        'ENTRA_FEDERATED_DURATION_SECONDS must be between 60 and 3600'
+      )
+    }
+    if (earlyRefreshMs < 0 || earlyRefreshMs >= durationSeconds * 1000) {
+      throw new Error(
+        'ENTRA_FEDERATED_EARLY_REFRESH_MS must be non-negative and shorter than the token lifetime'
+      )
+    }
+  }
+
+  const urlSettings = [
+    ['auth.entra.authorityHost', 'ENTRA_AUTHORITY_HOST'],
+    ['auth.entra.redirectHost', 'ENTRA_REDIRECT_HOST']
+  ]
+
+  for (const [key, env] of urlSettings) {
+    let url
+    try {
+      url = new URL(config.get(key))
+    } catch {
+      throw new Error(`${env} must be an absolute HTTP(S) URL`)
+    }
+
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      !url.hostname ||
+      url.username ||
+      url.password
+    ) {
+      throw new Error(
+        `${env} must be an absolute HTTP(S) URL without credentials`
+      )
+    }
+    if (isProduction && url.protocol !== 'https:') {
+      throw new Error(`${env} must use HTTPS in production`)
+    }
+  }
+}

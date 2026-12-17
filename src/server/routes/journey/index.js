@@ -77,7 +77,12 @@ const journey = {
             confirmCondition
           ],
           ['GET', '/guidance/{slug}', showGuidance]
-        ].map(([method, path, handler]) => ({ method, path, handler }))
+        ].map(([method, path, handler]) => ({
+          method,
+          path,
+          handler,
+          options: { auth: 'session' }
+        }))
       )
     }
   }

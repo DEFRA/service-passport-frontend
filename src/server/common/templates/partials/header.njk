@@ -7,6 +7,15 @@
       <img class="defra-header__logo" src="{{ getAssetPath('src/client/assets/images/defra-logo.svg') }}" alt="" role="presentation">
       <a href="{{ serviceUrl }}" class="defra-header__service-name"><span class="govuk-visually-hidden">Department for Environment, Food and Rural Affairs: </span>{{ serviceName }}</a>
     </div>
+    {% if authenticatedUser %}
+    <div class="defra-header__account">
+      <p class="defra-header__account-name">Signed in as {{ authenticatedUser.displayName }}</p>
+      <form class="defra-header__sign-out-form" action="/logout" method="post">
+        <input type="hidden" name="crumb" value="{{ crumb }}">
+        <button class="defra-header__sign-out" type="submit">Sign out</button>
+      </form>
+    </div>
+    {% endif %}
   </div>
 </header>
 
