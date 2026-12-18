@@ -83,5 +83,10 @@
     "vite": "8.3.3",
     "vitest": "4.1.12",
     "vitest-fetch-mock": "0.4.5"
+  },
+  "overrides": {
+    "hapi-pulse": {
+      "joi": "18.3.1"
+    }
   }
 }
